@@ -82,6 +82,18 @@ def test_promote_writes_the_candidate_and_moves_it_to_ready(tmp_path):
     assert "status: ready" in text and "promoted by inbox-triage: ready as filed" in text
 
 
+def test_promote_drops_the_inbox_copy_of_a_brief_already_in_ready(tmp_path):
+    root = make_inbox(tmp_path, {"b": inbox_text("b", context="Per o/r#2.", **READY)})
+    [b] = load_inbox(root)
+    ready = root / "ready" / "b.md"
+    ready.write_text(b.text.replace("status: inbox", "status: ready"))
+    kept = ready.read_text()
+    assert promote(GATE.as_filed(b), root, "2026-11-11")
+    assert not b.path.exists()
+    assert ready.read_text() == kept
+    assert promote(GATE.as_filed(b), root, "2026-11-11") is False
+
+
 def test_promote_skips_a_brief_changed_or_gone_since_it_was_read(tmp_path):
     root = make_inbox(tmp_path, {"b": inbox_text("b", context="Per o/r#2.", **READY)})
     [b] = load_inbox(root)
