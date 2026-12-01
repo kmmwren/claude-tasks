@@ -1,5 +1,7 @@
 """Tests for triage_promote.py: the gate from inbox/ to ready/ and the write that crosses it."""
 
+import pytest
+from transition import BRIEF_DIRS
 from triage_brief import InboxBrief, load_inbox
 from triage_enrich import Fill
 from triage_promote import Gate, depends_on_nothing, promote
@@ -82,15 +84,17 @@ def test_promote_writes_the_candidate_and_moves_it_to_ready(tmp_path):
     assert "status: ready" in text and "promoted by inbox-triage: ready as filed" in text
 
 
-def test_promote_drops_the_inbox_copy_of_a_brief_already_in_ready(tmp_path):
+@pytest.mark.parametrize("folder", BRIEF_DIRS)
+def test_promote_drops_the_inbox_copy_of_a_brief_already_triaged(tmp_path, folder):
     root = make_inbox(tmp_path, {"b": inbox_text("b", context="Per o/r#2.", **READY)})
     [b] = load_inbox(root)
-    ready = root / "ready" / "b.md"
-    ready.write_text(b.text.replace("status: inbox", "status: ready"))
-    kept = ready.read_text()
+    twin = root / folder / "b.md"
+    twin.parent.mkdir(exist_ok=True)
+    twin.write_text(b.text.replace("status: inbox", f"status: {folder}"))
+    kept = twin.read_text()
     assert promote(GATE.as_filed(b), root, "2026-11-11")
     assert not b.path.exists()
-    assert ready.read_text() == kept
+    assert twin.read_text() == kept
     assert promote(GATE.as_filed(b), root, "2026-11-11") is False
 
 

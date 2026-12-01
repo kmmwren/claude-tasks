@@ -17,7 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from _concurrency import atomic_write, require_lock
 from deps import declares_dependencies, parse_list
-from transition import find_brief, move_brief
+from transition import BRIEF_DIRS, find_brief, move_brief
 from triage_brief import InboxBrief
 from triage_enrich import Fill, PredictFn, apply_fill
 from triage_sources import SourceCheck, cited_sources, grounded
@@ -98,23 +98,23 @@ class Gate:
         return [p for p in found if p is not None]
 
 
-def in_ready(brief: InboxBrief, root: pathlib.Path) -> bool:
-    """A same-id brief already sits in ready/; find_brief prefers it to the inbox copy."""
+def already_triaged(brief: InboxBrief, root: pathlib.Path) -> bool:
+    """A same-id brief already sits in a brief folder; find_brief prefers it to the inbox copy."""
     twin = find_brief(brief.id, root)
-    return twin is not None and twin != brief.path and twin.parent.name == "ready"
+    return twin is not None and twin.parent.name in BRIEF_DIRS
 
 
 def promote(p: Promotion, root: pathlib.Path, today: str) -> bool:
     """Move the candidate to ready/, unless the brief changed since it was read.
 
-    A brief already in ready/ is not promoted a second time: the inbox copy is removed and the
-    ready one kept, since the move would otherwise resolve to the ready copy and leave the inbox
-    file behind as a duplicate id.
+    A brief already filed beyond the inbox is not promoted a second time: the inbox copy is
+    removed and the filed one kept, since the move would otherwise resolve to that copy (or
+    drag it back to ready/) and leave the inbox file behind as a duplicate id.
     """
     with require_lock(root):
         if not p.original.path.exists() or p.original.path.read_text() != p.original.text:
             return False
-        if in_ready(p.original, root):
+        if already_triaged(p.original, root):
             p.original.path.unlink()
             return True
         atomic_write(p.original.path, p.candidate.text)
