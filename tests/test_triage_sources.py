@@ -215,8 +215,8 @@ def test_gh_resolves_treats_a_missing_gh_as_not_found(monkeypatch):
         ("done/some-brief.md", True),
         ("~/work-tasks/done/x.md", True),
         ("/Users/k/.claude/projects/p/s.jsonl", True),
-        ("https://panaseer.slack.com/archives/C1/p1", False),
-        ("https://panaseer.atlassian.net/wiki/spaces/X/pages/1", False),
+        ("https://acme.slack.com/archives/C1/p1", False),
+        ("https://acme.atlassian.net/wiki/spaces/X/pages/1", False),
         ("ABC-1", False),
         ("add_task.py", False),
         ("https://docs.python.org/3/library/re.html", False),
@@ -235,7 +235,7 @@ def test_a_search_fill_is_self_grounded_by_a_live_source_it_cites_itself():
 
 
 def test_a_search_fill_citing_only_uncheckable_sources_is_not_self_grounded():
-    slack = "Asked in https://panaseer.slack.com/archives/C1/p1 about ABC-1."
+    slack = "Asked in https://acme.slack.com/archives/C1/p1 about ABC-1."
     assert not self_grounded(slack, lambda _: True)
 
 
