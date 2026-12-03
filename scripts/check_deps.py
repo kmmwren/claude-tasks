@@ -4,6 +4,10 @@ check_deps.py — lint a queue's dependency graph. Exit 1 when anything is wrong
 
 Finds, in one pass:
   duplicate-frontmatter-key  a brief whose frontmatter declares one key twice (the last value wins)
+  duplicate-brief-id  one id filed in two state folders, or in two queues of the same host repo
+  lost-brief-id      with `--against REF`: an id REF filed that the queue no longer files (a merge or rebase
+                     dropped it); after a merge `--against HEAD^1 --against HEAD^2`, after a rebase
+                     `--against ORIG_HEAD --against <upstream>`. A brief closed on purpose moves to done/.
   cycle             briefs that wait on each other, directly or through a chain
   dangling           a `blocked_by` / `depends:` id that names no brief, or a `<queue>:<id>` naming an unknown queue or brief
   in-progress-unmet  a brief being worked whose dependencies are not all done (dates included)
@@ -25,7 +29,7 @@ Finds, in one pass:
   unshipped          a brief in a queue inside another repo that has sat untracked or modified there for
                      over 6 hours: nothing landed it on the host's default branch (scripts/host_land.py <queue>)
 
-  python scripts/check_deps.py [--json]
+  python scripts/check_deps.py [--json] [--against REF ...]
 """
 
 import argparse
@@ -39,6 +43,7 @@ import tomllib
 from collections.abc import Sequence
 
 from _paths import is_brief, known_roots, require_queue, resolve_root
+from brief_ids import filed_twice, lost_since
 from deps import (
     Brief,
     awaits_release,
@@ -91,8 +96,15 @@ def find_cycles(graph: dict[str, set[str]]) -> list[list[str]]:
     return list(cycles.values())
 
 
-def check(root: pathlib.Path, roots: Sequence[pathlib.Path] | None = None) -> list[Problem]:
-    """Every defect in `root`'s graph; `roots` are the queues a `<queue>:<id>` blocker may name."""
+def check(
+    root: pathlib.Path,
+    roots: Sequence[pathlib.Path] | None = None,
+    against: Sequence[str] = (),
+) -> list[Problem]:
+    """Every defect in `root`'s graph; `roots` are the queues a `<queue>:<id>` blocker may name.
+
+    `against` are git refs whose briefs must all still be filed (see `lost-brief-id`).
+    """
     roots = known_roots(root) if roots is None else roots
     queue = load_queue(root)
     known = {b.id for b in queue}
@@ -105,11 +117,29 @@ def check(root: pathlib.Path, roots: Sequence[pathlib.Path] | None = None) -> li
     for b in queue:
         problems += _brief_problems(b, known, done, roots)
         problems += [Problem(f.kind, b.id, f.detail) for f in prose_problems(b, known, directory)]
+    problems += _filing_problems(root, queue, against)
     problems += _milestone_problems(root, queue)
     problems += _unshipped_problems(root)
     for path in facts_files(root):
         problems += _facts_problems(path, known)
     return problems
+
+
+def _filing_problems(
+    root: pathlib.Path, queue: list[Brief], against: Sequence[str]
+) -> list[Problem]:
+    """An id filed twice, and (given refs) an id a ref filed that is gone; stable keys, one per id."""
+    twice = [
+        Problem("duplicate-brief-id", bid, f"filed in {', '.join(places)}")
+        for bid, places in sorted(filed_twice(root, queue).items())
+    ]
+    lost = [
+        Problem(
+            "lost-brief-id", gone.id, f"filed in {gone.folder} at {gone.ref}, filed nowhere now"
+        )
+        for gone in lost_since(root, against, queue)
+    ]
+    return twice + lost
 
 
 def _unshipped_problems(root: pathlib.Path) -> list[Problem]:
@@ -221,9 +251,19 @@ def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description="Check a queue's dependency graph.")
     ap.add_argument("--root", default=None)
     ap.add_argument("--json", action="store_true")
+    ap.add_argument(
+        "--against",
+        action="append",
+        default=[],
+        metavar="REF",
+        help="a git ref whose briefs must all still be filed; repeat for each merge parent",
+    )
     a = ap.parse_args(argv)
     root = require_queue(pathlib.Path(a.root) if a.root else resolve_root())
-    problems = check(root)
+    try:
+        problems = check(root, against=a.against)
+    except LandError as e:
+        raise SystemExit(f"check_deps: {e}") from e
     if a.json:
         print(json.dumps([dataclasses.asdict(p) for p in problems], indent=2))
     elif problems:

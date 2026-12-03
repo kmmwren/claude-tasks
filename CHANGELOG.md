@@ -8,6 +8,10 @@
   branch neither blocks the push nor moves.
 
 ### Added
+- **One id is one brief, checked.** `check_deps.py` reports `duplicate-brief-id` for an id filed in two
+  state folders or in two queues of one host repo, and `--against REF` reports `lost-brief-id` for an id a
+  merge parent or the pre-rebase tip filed that the queue no longer files (git can resolve a rename on one
+  side and a delete on the other without a conflict). Both read briefs through `deps.load_queue`.
 - **A behind host checkout advances instead of drifting.** `host_land.level_host` brings a repo that
   hosts a queue level with origin's default branch. Local edits that would block the advance are first
   committed to a pushed `superseded/rescue/<repo>-<date>` tag, so nothing is lost and the host's

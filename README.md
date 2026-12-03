@@ -190,7 +190,10 @@ ids, are re-evaluated on every sync, and clear when the PR they name merges.
 
 `python scripts/check_deps.py` lints the graph and exits 1 on: dependency **cycles**,
 **dangling** ids, **in-progress** briefs with unmet dependencies, blocked briefs with no
-reason, and blocked briefs that are already releasable. `blockers:` and `depends:<id>`
+reason, and blocked briefs that are already releasable. It also reports a brief id filed twice (in two
+state folders, or in two queues of one host repo) as `duplicate-brief-id`; after a merge or rebase,
+`--against HEAD^1 --against HEAD^2` (or `--against ORIG_HEAD --against <upstream>`) reports each id those
+refs filed that the queue no longer files as `lost-brief-id`; a brief closed on purpose moves to `done/`. `blockers:` and `depends:<id>`
 keep working and take part in all of it.
 
 **Milestones are optional and owned by the project, not the queue.** Set

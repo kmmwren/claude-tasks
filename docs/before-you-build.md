@@ -1,3 +1,16 @@
+## 2026-12-03 one id is one brief
+
+1. **Outcome check.** `check_deps.py` reports `duplicate-brief-id` for an id filed in two state folders of a queue or in two queues of one host repo (each queue reports its own briefs), and `--against REF` reports `lost-brief-id` for an id a ref filed that the queue no longer files. `tests/test_brief_ids.py` holds one test per behaviour, each failing when its check is disabled.
+2. **True constraints.** "the most important thing is that I don't lose things" (2026-11-17-triage-never-loses-work.md): a silent drop is the failure to prevent. Checks only report; no script moves or rewrites a brief. A brief closed on purpose moves to done/, so an id vanishing from every folder is always a finding.
+3. **Check first.** Real temporary git repos: two queues in one repo, and a merge stopped on rename/delete then resolved by deleting.
+4. **Already exists.** `deps.load_queue` and `brief_id` parse every brief; `host_land.HostQueue` finds the host repo; the `duplicate-frontmatter-key` finding set the shape. The checks extend `check_deps`; `git_sync._rival_briefs` compares file names on the owned-repo push path only and is left alone.
+5. **Cheapest experiment.** Run `check_deps.py` over a real host repo's queues and read the `duplicate-brief-id` rows.
+6. **Waiting.** None.
+7. **Interface.** `check_deps.py --against REF` (repeatable); two new finding kinds. Additive.
+8. **Cost.** One `git ls-files` per queue check, plus one `git archive` per `--against` ref.
+9. **Risk.** Low: read-only. A bad ref stops the check with a message rather than passing it.
+10. **Capture.** The findings, and the daily dependency check that alerts Claude.
+
 ## 2026-11-25 triage asks the router at promotion
 
 1. **Outcome check.** A brief triage promotes from inbox to ready that the router places in a project queue is routed there, in any queue mode, after triage commits, and triage then starts a detached `router.py land`; one the router cannot place stays in the general queue for the router's own judge, which alerts on it, and triage raises no routing alert. A brief the router has no view on (already routed, already judged) is promoted with no route and no alert. `tests/test_triage_routing.py` holds one test per behaviour.
