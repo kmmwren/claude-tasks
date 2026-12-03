@@ -57,6 +57,14 @@ def _no_ambient_hygiene(monkeypatch):
     monkeypatch.setattr(hygiene, "STEPS", ())
 
 
+@pytest.fixture(autouse=True)
+def _hermetic_git(tmp_path_factory, monkeypatch):
+    """No test may write the developer's real git config or a repo an exported GIT_DIR names."""
+    from tests.git_isolation import isolate_git
+
+    isolate_git(monkeypatch, tmp_path_factory.mktemp("git-home"))
+
+
 @pytest.fixture
 def vanish_on_first_read(monkeypatch):
     """Arm a path that another session moves out of its folder after it was listed but before it is read."""
