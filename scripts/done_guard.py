@@ -2,8 +2,9 @@
 
 `transition.move_brief` refuses the move; `DoneBackstop` is the net under every other writer (a hand
 `mv`, a script that writes done/ directly): it returns an unsettled brief to the folder it came from
-before the commit that would publish it. A settled or superseded brief has every criterion ticked, so
-an unticked line in done/ is exactly the evidence that no check ran. Stdlib only.
+before the commit that would publish it. A settled, superseded or won't-do brief has every criterion ticked, so
+an unticked line in done/ is exactly the evidence that no check ran. `move_brief` also refuses a brief
+with no criteria and no closing basis, since an empty list proves nothing. Stdlib only.
 """
 
 import datetime
@@ -16,6 +17,7 @@ from dataclasses import dataclass
 from _concurrency import atomic_write
 
 UNTICKED = re.compile(r"^\s*- \[ \].*$", re.M)
+CRITERION = re.compile(r"^\s*- \[[ xX]\]", re.M)
 SECTION = re.compile(r"^## Success criteria\n(.*?)(?=^## |\Z)", re.M | re.S)
 OPEN_BOX = re.compile(r"^(\s*- )\[ \](.*)$", re.M)
 STATUS_LINE = re.compile(r"(?m)^status:.*$")
@@ -33,6 +35,23 @@ class UntickedCriteriaError(ValueError):
         super().__init__(
             f"{brief_id!r} has {len(lines)} unticked success criteria; not moved to done:\n{listing}"
         )
+
+
+class NoClosingBasisError(ValueError):
+    """A brief with no criteria to tick and no stated reason has nothing that shows why it is done."""
+
+    def __init__(self, brief_id: str):
+        super().__init__(
+            f"{brief_id!r} has no success criteria and no closing basis; not moved to done. "
+            "Say why: --settle-with <evidence> (it was done), --superseded-by <id> (a successor "
+            "carries it) or --wont-do <reason> (it will not be done)."
+        )
+
+
+def criteria_count(text: str) -> int:
+    """How many `- [ ]` or `- [x]` lines the Success criteria section holds; 0 without the section."""
+    section = SECTION.search(text)
+    return len(CRITERION.findall(section.group(1))) if section else 0
 
 
 def unticked_criteria(text: str) -> list[str]:
@@ -74,7 +93,8 @@ class Reverted:
         return (
             f"  (warning: {self.brief} was in done/ with {len(self.open_lines)} open success "
             f"criteria; returned to {self.folder}/ and noted in its Execution log. Close it with "
-            "`transition.py move <id> done --settle-with <evidence>` or `--superseded-by <id>`.)"
+            "`transition.py move <id> done --settle-with <evidence>`, `--superseded-by <id>` or "
+            "`--wont-do <reason>`.)"
         )
 
     @property

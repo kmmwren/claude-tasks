@@ -22,6 +22,12 @@ Usage:
   # move a brief between states (commits via the lock unless --no-sync)
   python scripts/transition.py move <brief-id> in-progress
   python scripts/transition.py move <brief-id> done   --log "shipped; tests green"
+  # done needs a closing basis: every Success criteria line ticked (and at least one), or one of
+  python scripts/transition.py move <brief-id> done --settle-with "PR #12 merged"   # it was done
+  python scripts/transition.py move <brief-id> done --superseded-by <successor-id>  # a successor carries it
+  python scripts/transition.py move <brief-id> done --wont-do "obsolete since X"    # it will not be done
+  # parked needs a reason and a date to look again, so parking cannot quietly drain the queue
+  python scripts/transition.py move <brief-id> parked --reason "waiting on legal" --revisit 2026-12-15
   python scripts/transition.py move <brief-id> in-progress --log "ESCALATED — needs a login"
   # "leave it until 1 December" is a dependency on the day, released by unblock.py on it
   python scripts/transition.py move <brief-id> blocked --blocked-by date:2026-12-01
@@ -68,7 +74,13 @@ from deps import (
 from deps import (
     brief_id as identity_of,
 )
-from done_guard import UntickedCriteriaError, settle_criteria, unticked_criteria
+from done_guard import (
+    NoClosingBasisError,
+    UntickedCriteriaError,
+    criteria_count,
+    settle_criteria,
+    unticked_criteria,
+)
 from facts import lacks_evidence
 from git_sync import sync_commit
 from picks import note_choice
@@ -84,6 +96,15 @@ BRIEF_DIRS = ("ready", "in-progress", "blocked", "parked", "done")
 ENRICHED_STATUSES = ("ready", "in-progress", "blocked")
 # What "action a task" should consider: actionable, not raw and not already finished.
 RESOLVE_STATUSES = ("ready", "in-progress", "blocked", "parked")
+# Frontmatter that records why a brief left the open folders; a flow metric reads closed_reason.
+CLOSED_REASON = "closed_reason"
+CLOSED_EVIDENCE = "closed_evidence"
+PARKED_REASON = "parked_reason"
+REVISIT = "revisit"
+# Each is dropped when the brief leaves the folder that wrote it, so a reopened brief carries no stale reason.
+LEAVING_DONE = (CLOSED_REASON, CLOSED_EVIDENCE)
+LEAVING_PARKED = (PARKED_REASON, REVISIT)
+_ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 # Default execution-log line per target state when the caller gives none.
 DEFAULT_LOG = {
     "in-progress": "started",
@@ -385,22 +406,71 @@ def _carry_criteria(brief_id: str, text: str, successor_ids: list[str], root: pa
     )
 
 
+def _closing_fields(
+    settle_with: str | None, superseded_by: list[str] | None, wont_do: str | None
+) -> dict[str, str]:
+    """The `closed_reason:` (and evidence) the basis a brief closes on records; a won't-do is never a completion."""
+    if wont_do:
+        return {CLOSED_REASON: "wont-do", CLOSED_EVIDENCE: wont_do}
+    if superseded_by:
+        return {CLOSED_REASON: "superseded"}
+    if settle_with:
+        return {CLOSED_REASON: "evidence", CLOSED_EVIDENCE: settle_with}
+    return {CLOSED_REASON: "criteria"}
+
+
 def _closed_text(
     brief_id: str,
     text: str,
     settle_with: str | None,
     superseded_by: list[str] | None,
+    wont_do: str | None,
     root: pathlib.Path,
 ) -> str:
-    """The brief's text ready for done/: open criteria ticked on evidence or by supersession, else refused."""
+    """The brief's text ready for done/: open criteria ticked on a stated basis, else refused.
+
+    Without a basis the brief must already show every criterion ticked, and at least one: an
+    empty list proves nothing, so it is refused rather than let through.
+    """
     if superseded_by and unticked_criteria(text):
         text = _carry_criteria(brief_id, text, superseded_by, root)
     if settle_with:
         text = settle_criteria(text, settle_with)
+    if wont_do:
+        text = settle_criteria(text, f"not done: won't do: {wont_do}")
     open_lines = unticked_criteria(text)
     if open_lines:
         raise UntickedCriteriaError(brief_id, open_lines)
+    if not (settle_with or superseded_by or wont_do or criteria_count(text)):
+        raise NoClosingBasisError(brief_id)
     return text
+
+
+def _require_parking(new_status: str, reason: str | None, revisit: str | None) -> dict[str, str]:
+    """The frontmatter a move to parked records, or a refusal; any other target takes neither flag."""
+    if new_status != "parked":
+        if reason or revisit:
+            raise ValueError("--reason and --revisit only apply when moving a brief to parked")
+        return {}
+    why = " ".join((reason or "").split())
+    if why.lower() in ("", "parked"):
+        raise ValueError("moving to parked needs --reason <why it is set aside>, not just 'parked'")
+    if not (revisit and _ISO_DATE.fullmatch(revisit)):
+        raise ValueError("moving to parked needs --revisit YYYY-MM-DD, the day to look at it again")
+    try:
+        datetime.date.fromisoformat(revisit)
+    except ValueError:
+        raise ValueError(f"--revisit {revisit!r} is not a real date; write YYYY-MM-DD") from None
+    return {PARKED_REASON: why, REVISIT: revisit}
+
+
+def _without_keys(text: str, keys: tuple[str, ...]) -> str:
+    """`text` with each of `keys` removed from its frontmatter block; text with no block is unchanged."""
+    m = _FRONTMATTER.match(text)
+    if not m:
+        return text
+    kept = [ln for ln in m.group(2).splitlines() if ln.partition(":")[0] not in keys]
+    return text[: m.start(2)] + "\n".join(kept) + text[m.end(2) :]
 
 
 def _check_blockers(brief_id: str, blocked_by: list[str], root: pathlib.Path) -> None:
@@ -450,6 +520,9 @@ def move_brief(
     settle_with: str | None = None,
     superseded_by: list[str] | None = None,
     fields: Mapping[str, str] | None = None,
+    wont_do: str | None = None,
+    reason: str | None = None,
+    revisit: str | None = None,
 ) -> pathlib.Path:
     """Move a brief to `new_status`, updating its frontmatter and log, atomically under repo_lock.
 
@@ -468,9 +541,13 @@ def move_brief(
     passing `no_deps` writes `[]`; any other move leaves the field exactly as it was, absent
     included, because the key's presence is the declaration. `only_if` is re-evaluated under the lock; when it is false the brief is
     left alone and ValueError is raised. Moving to done refuses while a Success criteria line is
-    unticked: `settle_with` ticks each with that note (the evidence the caller already holds), and
-    `superseded_by` ticks them once a successor brief carries each. Callers commit separately via sync_commit.
-    `fields` sets extra frontmatter keys. Returns the new path.
+    unticked: `settle_with` ticks each with that note (the evidence the caller already holds),
+    `superseded_by` ticks them once a successor brief carries each, and `wont_do` ticks them as
+    "not done" for a brief that will not be done. With none of those the brief needs at least one
+    criterion, all ticked. The basis lands in `closed_reason:`; won't-do is exclusive with the other two
+    so it can never be counted as completed. Moving to parked needs `reason` and an ISO `revisit` date,
+    written as `parked_reason:` and `revisit:` and into the log line. Callers commit separately via
+    sync_commit. `fields` sets extra frontmatter keys, after those. Returns the new path.
     """
     if new_status not in VALID_STATUSES:
         raise ValueError(f"invalid status: {new_status!r} (one of {VALID_STATUSES})")
@@ -481,6 +558,18 @@ def move_brief(
         )
     if superseded_by and new_status != "done":
         raise ValueError("superseded_by only applies when moving a brief to done")
+    if wont_do and new_status != "done":
+        raise ValueError("wont_do only applies when moving a brief to done")
+    if wont_do is not None and not wont_do.strip():
+        raise ValueError("wont_do needs the reason it will not be done")
+    if wont_do and (settle_with or superseded_by):
+        raise ValueError(
+            "--wont-do cannot be combined with --settle-with or --superseded-by: "
+            "a brief that will not be done must not be recorded as done or superseded"
+        )
+    if wont_do:
+        wont_do = " ".join(wont_do.split())
+    parking = _require_parking(new_status, reason, revisit)
     if assignee is not None:
         assignee = assignee.strip()  # a whitespace-only claim is a release, not a claimant
     if new_status == "blocked" and not blocked_by:
@@ -503,6 +592,8 @@ def move_brief(
     today = today or datetime.date.today().isoformat()
     default = f"superseded by {', '.join(dict.fromkeys(superseded_by))}" if superseded_by else None
     message = log or default or DEFAULT_LOG.get(new_status, "moved")
+    if parking:
+        message = f"{message}: {parking[PARKED_REASON]} (revisit {revisit})"
     with repo_lock(root) as acquired:
         if not acquired:
             raise RuntimeError(f"timed out waiting for the queue lock; {brief_id!r} was NOT moved")
@@ -515,8 +606,10 @@ def move_brief(
         text = path.read_text()
         # Checked under the lock on the text about to be moved, so a caller that ignored a failed
         # tick step still cannot land an open brief in done/.
+        closing: dict[str, str] = {}
         if new_status == "done":
-            text = _closed_text(brief_id, text, settle_with, superseded_by, root)
+            text = _closed_text(brief_id, text, settle_with, superseded_by, wont_do, root)
+            closing = _closing_fields(settle_with, superseded_by, wont_do)
         if assignee:
             held = fm(text).get("assignee", "")
             if held and held != assignee:
@@ -534,7 +627,8 @@ def move_brief(
         )
         if new_status == "blocked":
             _require_probes(brief_id, text, blocked_by)
-        text = _set_fields(text, fields or {})
+        text = _without_keys(text, (*LEAVING_DONE, *LEAVING_PARKED))
+        text = _set_fields(text, {**closing, **parking, **(fields or {})})
         text = _append_log(text, today, message)
         new_path = root / new_status / path.name
         atomic_write(new_path, text)
@@ -603,6 +697,19 @@ def main(argv: list[str] | None = None) -> None:
         action="append",
         metavar="SUCCESSOR_ID",
         help="close as superseded (repeatable); open criteria must already be in a successor",
+    )
+    m.add_argument(
+        "--wont-do",
+        default=None,
+        metavar="REASON",
+        help="close a brief that will not be done (vague, obsolete); recorded as won't-do, never as completed",
+    )
+    m.add_argument("--reason", default=None, help="why it is parked (required for parked)")
+    m.add_argument(
+        "--revisit",
+        default=None,
+        metavar="YYYY-MM-DD",
+        help="when to look again (required for parked)",
     )
     m.add_argument("--today", default=None, help="override date (testing)")
     m.add_argument("--no-sync", action="store_true", help="skip the git commit/push")
@@ -674,6 +781,9 @@ def main(argv: list[str] | None = None) -> None:
             no_deps=a.no_deps,
             settle_with=a.settle_with,
             superseded_by=a.superseded_by,
+            wont_do=a.wont_do,
+            reason=a.reason,
+            revisit=a.revisit,
         )
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)

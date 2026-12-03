@@ -69,6 +69,11 @@ Execute against the success criteria using the right approach (TDD for code, etc
   ```bash
   python3 "${CLAUDE_PLUGIN_ROOT}/scripts/transition.py" move <id> done --log "<one-line outcome + evidence>"
   ```
+  `done` needs a basis: every Success criteria line ticked, and at least one. A brief without
+  criteria is refused unless you say why: `--settle-with "<evidence>"` (it was done),
+  `--superseded-by <id>` (a successor carries it) or `--wont-do "<reason>"` (vague, obsolete,
+  will not be done). Each is recorded as `closed_reason:`, and a won't-do is never counted as completed.
+
   A brief with `evidence: required` and no evidence row in `facts/<id>.toml` still moves;
   `transition.py` prints a warning naming it. Record the screenshot or video with
   `project_facts.py add-evidence` (README, "Recording a fact"); the warning clears on the next move.
@@ -101,8 +106,9 @@ Execute against the success criteria using the right approach (TDD for code, etc
   then edit the brief to set `autonomy: needs-input`, write the precise question under
   `## Notes / open questions`, commit with `scripts/git_sync.py '<message>' <id>`, and stop. The
   `ESCALATED —` spelling is exact (an autonomy tracker can grep for it).
-- **Park** only on the user's explicit word ("park it"): `transition.py move <id> parked --log
-  "<their words>"`. Judgement never parks: a wait is a dependency, a question is an escalation.
+- **Park** only on the user's explicit word ("park it"): `transition.py move <id> parked --reason
+  "<their words>" --revisit YYYY-MM-DD` (both required; ask for the date if they gave none).
+  Judgement never parks: a wait is a dependency, a question is an escalation.
 - **Leave until a date** ("leave it until 1 December") is a dependency on the day, not a park:
   `transition.py move <id> blocked --blocked-by date:2026-12-01`. The daily release sweep
   returns it to `ready/` on that day, like any other finished dependency.

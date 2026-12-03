@@ -7,6 +7,14 @@
   worktree detached and sets the `wip/tasks-<slug>` upstream on the host, so a stale worktree holding that
   branch neither blocks the push nor moves.
 
+### Changed
+- **Parking and closing a brief say why.** `transition.py move <id> parked` needs `--reason` and
+  `--revisit YYYY-MM-DD` (written as `parked_reason:` and `revisit:`). `move <id> done` needs every Success
+  criteria line ticked and at least one, else `--settle-with`, `--superseded-by` or the new `--wont-do <reason>`;
+  a brief with no criteria and no basis is refused. Every done brief records `closed_reason:` (`criteria`,
+  `evidence`, `superseded` or `wont-do`), so won't-do is never counted as completed. Leaving done/ or
+  parked/ drops those fields.
+
 ### Added
 - **One id is one brief, checked.** `check_deps.py` reports `duplicate-brief-id` for an id filed in two
   state folders or in two queues of one host repo, and `--against REF` reports `lost-brief-id` for an id a

@@ -28,13 +28,13 @@ def test_done_prints_the_pickers_top_runnable_brief(tmp_path, capsys):
         tmp_path,
         {"dep": {"status": "in-progress"}, "low": {"importance": "5"}, "high": {"importance": "1"}},
     )
-    _move(root, "dep", "done")
+    _move(root, "dep", "done", "--settle-with", "PR 1 merged")
     assert "next: high" in capsys.readouterr().out
 
 
 def test_done_says_when_nothing_is_runnable(tmp_path, capsys):
     root = make_queue(tmp_path, {"dep": {"status": "in-progress"}})
-    _move(root, "dep", "done")
+    _move(root, "dep", "done", "--settle-with", "PR 1 merged")
     assert "next: nothing runnable" in capsys.readouterr().out
 
 
@@ -43,7 +43,7 @@ def test_a_released_brief_is_a_candidate_for_the_pick(tmp_path, capsys):
         tmp_path,
         {"dep": {"status": "in-progress"}, "freed": {"status": "blocked", "blocked_by": "[dep]"}},
     )
-    _move(root, "dep", "done")
+    _move(root, "dep", "done", "--settle-with", "PR 1 merged")
     assert "next: freed" in capsys.readouterr().out
 
 
@@ -70,7 +70,19 @@ def test_done_releases_and_commits_a_waiter_in_another_queue(queues, monkeypatch
     monkeypatch.setattr(
         transition, "sync_commit", lambda msg, r=None, ids=(): commits.append((r, list(ids)))
     )
-    transition.main(["move", "dep", "done", "--root", str(alpha), "--today", TODAY])
+    transition.main(
+        [
+            "move",
+            "dep",
+            "done",
+            "--settle-with",
+            "PR 1 merged",
+            "--root",
+            str(alpha),
+            "--today",
+            TODAY,
+        ]
+    )
     assert "unblocked beta:w" in capsys.readouterr().out
     assert (beta / "ready" / "w.md").exists()
     assert (beta, ["w"]) in commits

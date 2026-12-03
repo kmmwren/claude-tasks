@@ -56,6 +56,11 @@ Some goal mentioning {title}.
 
 
 DECLARED_NONE = "blocked_by: []\n"
+# What a move to parked or done must say; the cases that are not about that pass these.
+PARK = {"reason": "waiting on legal", "revisit": "2026-12-15"}
+CLOSE = {"settle_with": "PR #12 merged"}
+CLI_PARK = ["--reason", "waiting on legal", "--revisit", "2026-12-15"]
+CLI_CLOSE = ["--settle-with", "PR #12 merged"]
 
 ENRICHMENT = """
 ## Context
@@ -239,7 +244,8 @@ def test_move_refuses_to_promote_an_add_task_placeholder_brief(root):
 
 @pytest.mark.parametrize("target", ["done", "parked"])
 def test_move_closes_an_unenriched_inbox_brief(root, target):
-    newp = transition.move_brief("raw-staging-thought", target, root, today="2026-06-02")
+    basis = PARK if target == "parked" else CLOSE
+    newp = transition.move_brief("raw-staging-thought", target, root, today="2026-06-02", **basis)
     assert newp == root / target / "raw-staging-thought.md"
     assert not (root / "inbox" / "raw-staging-thought.md").exists()
     assert transition.fm(newp.read_text())["status"] == target
@@ -289,7 +295,7 @@ def test_move_refuses_to_block_an_unenriched_parked_brief(parked):
 
 
 def test_move_refuses_the_inbox_to_parked_to_ready_detour(parked):
-    transition.move_brief("raw-staging-thought", "parked", parked)
+    transition.move_brief("raw-staging-thought", "parked", parked, **PARK)
     with pytest.raises(ValueError, match="without criteria, context"):
         transition.move_brief("raw-staging-thought", "ready", parked)
 
@@ -304,12 +310,12 @@ def test_move_promotes_enriched_parked_brief(parked, target):
 @pytest.mark.parametrize("source", ["inbox", "ready", "in-progress"])
 def test_move_keeps_parked_open_to_an_unenriched_brief(parked, source):
     (parked / source / "landing.md").write_text(_brief(source, "landing", "Landing"))
-    newp = transition.move_brief("landing", "parked", parked, today="2026-06-02")
+    newp = transition.move_brief("landing", "parked", parked, today="2026-06-02", **PARK)
     assert newp == parked / "parked" / "landing.md"
 
 
 def test_move_closes_an_unenriched_parked_brief(parked):
-    newp = transition.move_brief("parked-raw", "done", parked, today="2026-06-02")
+    newp = transition.move_brief("parked-raw", "done", parked, today="2026-06-02", **CLOSE)
     assert newp == parked / "done" / "parked-raw.md"
 
 
@@ -483,7 +489,7 @@ def test_move_ready_to_in_progress(root):
 
 
 def test_move_default_log_per_status(root):
-    p = transition.move_brief("rotate-the-api-key", "done", root, today="2026-06-02")
+    p = transition.move_brief("rotate-the-api-key", "done", root, today="2026-06-02", **CLOSE)
     assert p.read_text().rstrip().endswith("2026-06-02: completed")
 
 
@@ -494,6 +500,7 @@ def test_move_custom_log_message(root):
         root,
         log="ESCALATED — need the API provider login",
         today="2026-06-02",
+        **PARK,
     )
     assert "ESCALATED — need the API provider login" in p.read_text()
 
@@ -512,7 +519,7 @@ def test_move_without_assignee_leaves_the_claim_unchanged(root):
         "rotate-the-api-key", "in-progress", root, assignee="alice", today="2026-06-02"
     )
     assert transition.fm(claimed.read_text())["assignee"] == "alice"
-    moved = transition.move_brief("rotate-the-api-key", "done", root, today="2026-06-03")
+    moved = transition.move_brief("rotate-the-api-key", "done", root, today="2026-06-03", **CLOSE)
     assert transition.fm(moved.read_text())["assignee"] == "alice"
 
 
@@ -540,8 +547,63 @@ def test_move_uses_today_by_default(root):
 
 
 def test_move_default_log_parked(root):
-    p = transition.move_brief("rotate-the-api-key", "parked", root, today="2026-06-02")
-    assert p.read_text().rstrip().endswith("2026-06-02: parked")
+    p = transition.move_brief("rotate-the-api-key", "parked", root, today="2026-06-02", **PARK)
+    assert (
+        p.read_text().rstrip().endswith("2026-06-02: parked: waiting on legal (revisit 2026-12-15)")
+    )
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {},
+        {"revisit": "2026-12-15"},
+        {"reason": "waiting on legal"},
+        {"reason": "parked", "revisit": "2026-12-15"},
+        {"reason": "  ", "revisit": "2026-12-15"},
+        {"reason": "waiting on legal", "revisit": "next week"},
+        {"reason": "waiting on legal", "revisit": "2026-13-40"},
+    ],
+)
+def test_move_to_parked_is_refused_without_a_real_reason_and_revisit_date(root, args):
+    with pytest.raises(ValueError, match="moving to parked needs|not a real date"):
+        transition.move_brief("rotate-the-api-key", "parked", root, **args)
+    assert (root / "ready" / "rotate-the-api-key.md").exists()
+
+
+def test_move_to_parked_records_reason_and_revisit_in_frontmatter_and_log(root):
+    p = transition.move_brief(
+        "rotate-the-api-key", "parked", root, today="2026-06-02", log="user asked", **PARK
+    )
+    got = transition.fm(p.read_text())
+    assert (got["parked_reason"], got["revisit"]) == ("waiting on legal", "2026-12-15")
+    assert (
+        p.read_text()
+        .rstrip()
+        .endswith("2026-06-02: user asked: waiting on legal (revisit 2026-12-15)")
+    )
+
+
+def test_leaving_parked_drops_the_parked_record(root):
+    transition.move_brief("rotate-the-api-key", "parked", root, **PARK)
+    p = transition.move_brief("rotate-the-api-key", "inbox", root)
+    assert "parked_reason" not in transition.fm(p.read_text())
+    assert "revisit" not in transition.fm(p.read_text())
+
+
+def test_reason_and_revisit_only_apply_to_a_move_to_parked(root):
+    with pytest.raises(ValueError, match="only apply when moving a brief to parked"):
+        transition.move_brief("rotate-the-api-key", "in-progress", root, **PARK)
+
+
+def test_cli_parks_with_reason_and_revisit_and_refuses_without(root, capsys):
+    argv = ["move", "rotate-the-api-key", "parked", "--root", str(root), "--no-sync"]
+    with pytest.raises(SystemExit):
+        transition.main(argv)
+    assert "--reason" in capsys.readouterr().err
+    transition.main([*argv, *CLI_PARK])
+    got = transition.fm((root / "parked" / "rotate-the-api-key.md").read_text())
+    assert got["parked_reason"] == "waiting on legal"
 
 
 def test_move_default_log_back_to_ready(root):
@@ -672,7 +734,16 @@ def test_main_move_without_assignee_preserves_the_claim(root, monkeypatch):
         ]
     )
     transition.main(
-        ["move", "rotate-the-api-key", "done", "--root", str(root), "--today", "2026-06-03"]
+        [
+            "move",
+            "rotate-the-api-key",
+            "done",
+            *CLI_CLOSE,
+            "--root",
+            str(root),
+            "--today",
+            "2026-06-03",
+        ]
     )
     text = (root / "done" / "rotate-the-api-key.md").read_text()
     assert transition.fm(text)["assignee"] == "alice"
@@ -683,7 +754,9 @@ def test_main_move_no_sync_skips_git(root, monkeypatch):
     monkeypatch.setattr(
         transition, "sync_commit", lambda *a, **k: called.__setitem__("n", called["n"] + 1)
     )
-    transition.main(["move", "rotate-the-api-key", "done", "--root", str(root), "--no-sync"])
+    transition.main(
+        ["move", "rotate-the-api-key", "done", *CLI_CLOSE, "--root", str(root), "--no-sync"]
+    )
     assert called["n"] == 0
 
 
@@ -816,7 +889,7 @@ def test_move_rejected_claim_leaves_the_brief_untouched(root):
     before = claimed.read_text()
     with contextlib.suppress(ValueError):
         transition.move_brief(
-            "rotate-the-api-key", "done", root, assignee="bob", today="2026-06-03"
+            "rotate-the-api-key", "done", root, assignee="bob", today="2026-06-03", **CLOSE
         )
     assert claimed.read_text() == before
     assert not (root / "done" / "rotate-the-api-key.md").exists()
@@ -827,7 +900,7 @@ def test_move_allows_the_same_assignee_to_reclaim(root):
         "rotate-the-api-key", "in-progress", root, assignee="alice", today="2026-06-02"
     )
     p = transition.move_brief(
-        "rotate-the-api-key", "done", root, assignee="alice", today="2026-06-03"
+        "rotate-the-api-key", "done", root, assignee="alice", today="2026-06-03", **CLOSE
     )
     assert transition.fm(p.read_text())["assignee"] == "alice"
     assert transition.fm(p.read_text())["status"] == "done"
@@ -866,7 +939,7 @@ def test_move_conflict_names_both_claimants(root):
     )
     with pytest.raises(ValueError) as exc:
         transition.move_brief(
-            "rotate-the-api-key", "done", root, assignee="bob", today="2026-06-03"
+            "rotate-the-api-key", "done", root, assignee="bob", today="2026-06-03", **CLOSE
         )
     msg = str(exc.value)
     assert "rotate-the-api-key" in msg  # which brief
@@ -880,7 +953,7 @@ def test_move_ignores_a_claim_conflict_when_no_assignee_is_passed(root):
     transition.move_brief(
         "rotate-the-api-key", "in-progress", root, assignee="alice", today="2026-06-02"
     )
-    p = transition.move_brief("rotate-the-api-key", "done", root, today="2026-06-03")
+    p = transition.move_brief("rotate-the-api-key", "done", root, today="2026-06-03", **CLOSE)
     assert transition.fm(p.read_text())["assignee"] == "alice"
 
 
@@ -980,6 +1053,7 @@ def test_main_move_reports_a_claim_conflict_and_exits_nonzero(root, monkeypatch,
                 "move",
                 "rotate-the-api-key",
                 "done",
+                *CLI_CLOSE,
                 "--assignee",
                 "bob",
                 "--root",
@@ -1133,7 +1207,7 @@ def test_cli_blocked_by_flag_then_done_auto_unblocks(root, monkeypatch, capsys):
         ]
     )
     assert (root / "blocked" / "rotate-the-api-key.md").exists()
-    transition.main(["move", dep, "done", "--root", str(root), "--today", "2026-06-03"])
+    transition.main(["move", dep, "done", *CLI_CLOSE, "--root", str(root), "--today", "2026-06-03"])
     assert "unblocked rotate-the-api-key" in capsys.readouterr().out
     assert (root / "ready" / "rotate-the-api-key.md").exists()
     assert (root / "done" / f"{dep}.md").exists()
@@ -1248,7 +1322,7 @@ def _record_facts(root, text):
 
 def test_done_without_evidence_warns_once_and_still_moves(root, capsys):
     _require_evidence(root)
-    new_path = transition.move_brief("rotate-the-api-key", "done", root)
+    new_path = transition.move_brief("rotate-the-api-key", "done", root, **CLOSE)
     assert new_path == root / "done" / "rotate-the-api-key.md"
     err = capsys.readouterr().err
     assert err.count("rotate-the-api-key requires evidence") == 1
@@ -1257,12 +1331,12 @@ def test_done_without_evidence_warns_once_and_still_moves(root, capsys):
 def test_done_with_evidence_recorded_is_silent(root, capsys):
     _require_evidence(root)
     _record_facts(root, EVIDENCE_ROW)
-    transition.move_brief("rotate-the-api-key", "done", root)
+    transition.move_brief("rotate-the-api-key", "done", root, **CLOSE)
     assert capsys.readouterr().err == ""
 
 
 def test_done_without_the_requirement_is_silent(root, capsys):
-    transition.move_brief("rotate-the-api-key", "done", root)
+    transition.move_brief("rotate-the-api-key", "done", root, **CLOSE)
     assert capsys.readouterr().err == ""
 
 
@@ -1275,7 +1349,9 @@ def test_a_move_that_is_not_done_does_not_check_evidence(root, capsys):
 def test_cli_done_without_evidence_warns_and_exits_zero(root, monkeypatch, capsys):
     _require_evidence(root)
     monkeypatch.setattr(transition, "sync_commit", lambda *a, **k: None)
-    transition.main(["move", "rotate-the-api-key", "done", "--root", str(root), "--no-sync"])
+    transition.main(
+        ["move", "rotate-the-api-key", "done", *CLI_CLOSE, "--root", str(root), "--no-sync"]
+    )
     captured = capsys.readouterr()
     assert "rotate-the-api-key requires evidence" in captured.err
     assert "rotate-the-api-key → done" in captured.out
@@ -1372,6 +1448,7 @@ def test_move_sets_extra_frontmatter_fields_flattened_to_one_line(root):
         "done",
         root,
         today="2026-06-02",
+        settle_with="PR #12 merged",
         fields={"closed_reason": "evidence", "closed_evidence": "obsolete,\n  superseded"},
     )
     fields = transition.fm(newp.read_text())
@@ -1405,7 +1482,16 @@ def test_a_done_move_survives_an_unrelated_brief_moved_away_mid_scan(
     monkeypatch.setattr(transition, "sync_commit", lambda msg, *a, **k: commits.append(msg))
 
     transition.main(
-        ["move", "rotate-the-api-key", "done", "--root", str(root), "--today", "2026-06-03"]
+        [
+            "move",
+            "rotate-the-api-key",
+            "done",
+            *CLI_CLOSE,
+            "--root",
+            str(root),
+            "--today",
+            "2026-06-03",
+        ]
     )
 
     assert (root / "done" / "rotate-the-api-key.md").exists()

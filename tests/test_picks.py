@@ -103,7 +103,10 @@ def test_moving_a_brief_to_in_progress_logs_a_pick(tmp_path):
         shown(["b", "a"], at=datetime.datetime.now(datetime.timezone.utc).isoformat())
     )
     transition.main(["move", "a", "in-progress", "--root", str(root), "--no-sync"])
-    transition.main(["move", "b", "parked", "--root", str(root), "--no-sync"])
+    transition.main(
+        ["move", "b", "parked", "--reason", "set aside", "--revisit", "2026-12-15"]
+        + ["--root", str(root), "--no-sync"]
+    )
     assert [(c.kind, c.brief_id, c.position) for c in PickLog(root).choices()] == [("pick", "a", 1)]
 
 

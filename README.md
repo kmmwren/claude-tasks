@@ -122,6 +122,22 @@ Appends a dated line to the brief's Execution log from a temporary worktree off 
 commits, pushes and removes the worktree. Use it where writes to the queue's main checkout are
 blocked (a subagent); `transition.py move --log` remains the way to log a state change.
 
+### Parking and closing
+
+An exit from the open folders must say why, so the queue cannot be drained quietly:
+
+```
+python scripts/transition.py move <id> parked --reason "waiting on legal" --revisit 2026-12-15
+python scripts/transition.py move <id> done                       # every Success criteria line ticked, and at least one
+python scripts/transition.py move <id> done --settle-with "PR #12 merged"   # it was done
+python scripts/transition.py move <id> done --superseded-by <successor-id>  # a successor carries its criteria
+python scripts/transition.py move <id> done --wont-do "obsolete since X"    # it will not be done
+```
+
+`parked` writes `parked_reason:` and `revisit:`. `done` writes `closed_reason:` (`criteria`, `evidence`,
+`superseded` or `wont-do`), plus `closed_evidence:` for evidence and won't-do. `--wont-do` ticks open criteria as
+"not done", cannot be combined with `--settle-with` or `--superseded-by`, and is never a completion.
+
 ### Blocked state, dependency check, optional milestones
 
 A brief that cannot proceed moves to `blocked/` with what it waits for:

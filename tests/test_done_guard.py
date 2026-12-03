@@ -5,7 +5,12 @@ import pathlib
 import git_sync
 import pytest
 import transition
-from done_guard import DoneBackstop, UntickedCriteriaError, settle_criteria
+from done_guard import (
+    DoneBackstop,
+    NoClosingBasisError,
+    UntickedCriteriaError,
+    settle_criteria,
+)
 
 from tests.queue_helpers import make_queue
 from tests.test_git_sync import git, make_repo
@@ -114,6 +119,119 @@ def test_cli_exposes_settle_with(queue):
         ]
     )
     assert "(PR 3 merged)" in (queue / "done" / "cli-one.md").read_text()
+
+
+# --- a closing basis: done says why, so closing a brief cannot drain the queue unexplained ----
+
+
+def put_without_criteria(queue: pathlib.Path, bid: str) -> pathlib.Path:
+    """A brief with no Success criteria section at all."""
+    path = queue / "ready" / f"{bid}.md"
+    text = brief(bid, "- [ ] x", "ready")
+    path.write_text(text.replace("## Success criteria\n\n- [ ] x\n\n", ""))
+    assert "Success criteria" not in path.read_text()
+    return path
+
+
+def fields_of(queue: pathlib.Path, bid: str) -> dict[str, str]:
+    return transition.fm((queue / "done" / f"{bid}.md").read_text())
+
+
+def test_done_with_no_criteria_section_and_no_basis_is_refused_naming_the_flags(queue):
+    src = put_without_criteria(queue, "vague")
+    with pytest.raises(NoClosingBasisError) as err:
+        transition.move_brief("vague", "done", queue)
+    assert all(flag in str(err.value) for flag in ("--settle-with", "--superseded-by", "--wont-do"))
+    assert src.exists() and not (queue / "done" / "vague.md").exists()
+
+
+def test_done_with_an_empty_criteria_section_and_no_basis_is_refused(queue):
+    put(queue, "ready", "empty", "")
+    with pytest.raises(NoClosingBasisError):
+        transition.move_brief("empty", "done", queue)
+
+
+def test_done_on_already_ticked_criteria_needs_no_flag_and_records_criteria(queue):
+    put(queue, "ready", "ticked", TICKED)
+    transition.move_brief("ticked", "done", queue)
+    assert fields_of(queue, "ticked")["closed_reason"] == "criteria"
+
+
+@pytest.mark.parametrize("flag", [{"settle_with": "PR 9 merged"}, {"wont_do": "obsolete"}])
+def test_a_basis_closes_a_brief_that_has_no_criteria_section(queue, flag):
+    put_without_criteria(queue, "bare")
+    transition.move_brief("bare", "done", queue, **flag)
+    assert (queue / "done" / "bare.md").exists()
+
+
+def test_settle_with_records_closed_reason_evidence_and_the_text(queue):
+    put(queue, "ready", "merged-two", OPEN)
+    transition.move_brief("merged-two", "done", queue, settle_with="PR 12 merged")
+    got = fields_of(queue, "merged-two")
+    assert (got["closed_reason"], got["closed_evidence"]) == ("evidence", "PR 12 merged")
+
+
+def test_superseded_by_records_closed_reason_superseded(queue):
+    put(queue, "ready", "old-three", OPEN)
+    put(queue, "ready", "new-three", "- [ ] work landed on main through the merge queue")
+    transition.move_brief("old-three", "done", queue, superseded_by=["new-three"])
+    assert fields_of(queue, "old-three")["closed_reason"] == "superseded"
+
+
+def test_wont_do_closes_with_its_reason_and_ticks_criteria_as_not_done(queue):
+    put(queue, "ready", "too-vague", OPEN)
+    transition.move_brief("too-vague", "done", queue, wont_do="no longer wanted")
+    path = queue / "done" / "too-vague.md"
+    got = transition.fm(path.read_text())
+    assert (got["closed_reason"], got["closed_evidence"]) == ("wont-do", "no longer wanted")
+    assert "- [x] landed on main (not done: won't do: no longer wanted)" in path.read_text()
+    assert not unticked(path)
+
+
+def unticked(path: pathlib.Path) -> list[str]:
+    from done_guard import unticked_criteria
+
+    return unticked_criteria(path.read_text())
+
+
+@pytest.mark.parametrize("other", [{"settle_with": "PR 1 merged"}, {"superseded_by": ["new-four"]}])
+def test_wont_do_is_refused_alongside_another_basis(queue, other):
+    put(queue, "ready", "both", OPEN)
+    put(queue, "ready", "new-four", "- [ ] landed on main")
+    with pytest.raises(ValueError, match="cannot be combined"):
+        transition.move_brief("both", "done", queue, wont_do="obsolete", **other)
+    assert (queue / "ready" / "both.md").exists()
+
+
+def test_wont_do_needs_a_reason_and_only_applies_to_done(queue):
+    put(queue, "ready", "blank", OPEN)
+    with pytest.raises(ValueError, match="needs the reason"):
+        transition.move_brief("blank", "done", queue, wont_do="  ")
+    with pytest.raises(ValueError, match="only applies when moving a brief to done"):
+        transition.move_brief("blank", "in-progress", queue, wont_do="nope")
+
+
+def test_reopening_a_closed_brief_drops_its_closing_record(queue):
+    put(queue, "ready", "again", OPEN)
+    transition.move_brief("again", "done", queue, wont_do="obsolete")
+    transition.move_brief("again", "ready", queue)
+    got = transition.fm((queue / "ready" / "again.md").read_text())
+    assert "closed_reason" not in got and "closed_evidence" not in got
+
+
+def test_cli_wont_do_closes_and_names_the_basis(queue):
+    put(queue, "ready", "cli-two", OPEN)
+    transition.main(
+        ["move", "cli-two", "done", "--root", str(queue), "--no-sync", "--wont-do", "obsolete"]
+    )
+    assert fields_of(queue, "cli-two")["closed_reason"] == "wont-do"
+
+
+def test_cli_refuses_a_bare_done_without_a_basis(queue, capsys):
+    put_without_criteria(queue, "cli-bare")
+    with pytest.raises(SystemExit):
+        transition.main(["move", "cli-bare", "done", "--root", str(queue), "--no-sync"])
+    assert "--wont-do" in capsys.readouterr().err
 
 
 # --- the backstop: a writer that skipped move_brief ----------------------------------

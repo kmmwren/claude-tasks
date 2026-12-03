@@ -24,7 +24,7 @@ from deps import fm
 from done_guard import UntickedCriteriaError
 from readiness import EXECUTION_LOG
 from supersession import UncarriedCriteriaError
-from transition import _append_log, find_brief, move_brief
+from transition import CLOSED_EVIDENCE, CLOSED_REASON, _append_log, find_brief, move_brief
 from triage_brief import InboxBrief
 from triage_evidence import PrStates, closing_evidence
 
@@ -33,8 +33,6 @@ STALE_DAYS = 21
 MAX_MOVES = 200
 DONE = "done"
 REOPENED_FIELD = "reopened"
-CLOSED_REASON = "closed_reason"
-CLOSED_EVIDENCE = "closed_evidence"
 DUPLICATE_OF = "duplicate_of"
 CLOSED_FROM = "closed_from"
 CLOSING_FIELDS = (CLOSED_REASON, CLOSED_EVIDENCE, DUPLICATE_OF, CLOSED_FROM)
