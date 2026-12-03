@@ -64,9 +64,6 @@ SEARCH_REASON = (
 DECISION_LABEL = "Claude's decision:"
 SEARCH_TOOLS = Toolset(
     allowed=(
-        "Read",
-        "Grep",
-        "Glob",
         "Bash(gh search:*)",
         "Bash(gh pr view:*)",
         "Bash(gh issue view:*)",
@@ -74,6 +71,7 @@ SEARCH_TOOLS = Toolset(
         "mcp__claude_ai_Atlassian_MCP__searchConfluence",
     ),
     dirs=("~/work-tasks", "~/.claude/projects", "~/.claude/decisions"),
+    readers=("Read", "Grep", "Glob"),
 )
 SEARCH_SCHEMA: dict[str, Any] = copy.deepcopy(FILL_SCHEMA)
 _SEARCH_ITEM = SEARCH_SCHEMA["properties"]["briefs"]["items"]
@@ -100,6 +98,8 @@ For each brief, in this order:
    has, or credentials: basis "ask", and question is one standalone sentence naming the options
    and your recommendation. Otherwise question is "".
 Never copy customer data, personal data or credentials into any field; cite a link instead.
+Cite a file as a GitHub link or an absolute path: a repo-relative path cannot be checked, and any
+citation that does not resolve keeps the brief in the inbox.
 - goal: one sentence stating the desired end state.
 - criteria: 1 to 4 short checkable statements that are true once the work is done.
 - blocked_by: what must happen before the work can start, as another brief's id or
@@ -129,6 +129,11 @@ class Fill:
     blocked_by: tuple[str, ...]
     basis: Basis = Basis.BRIEF
     question: str = ""
+
+    @property
+    def text(self) -> str:
+        """Everything the fill wrote, which the gate checks for invented sources."""
+        return "\n".join((self.goal, *self.criteria, self.context))
 
 
 PredictFn = Callable[[Sequence[InboxBrief]], Mapping[str, Fill]]

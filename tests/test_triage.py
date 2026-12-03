@@ -10,7 +10,7 @@ from class_log import Correction
 from git_sync import SyncResult
 from headless import ScriptLaunch
 from triage_classify import Call
-from triage_enrich import Fill
+from triage_enrich import Basis, Fill
 
 from tests.queue_helpers import inbox_text, installed_launcher, make_inbox
 
@@ -530,3 +530,22 @@ def test_a_duplicate_whose_criteria_its_survivor_cannot_carry_alerts_and_commits
     assert "## Merged from filed-again" in (root / "ready" / "filed.md").read_text()
     assert "filed-again not closed" in capsys.readouterr().err
     assert any("filed" in ids for _, ids, _ in committed)
+
+
+def test_search_counts_on_a_dry_run_and_stamps_its_questions_on_apply(tmp_path, synced):
+    root = make_inbox(tmp_path, QUEUE)
+    question = Fill("", (), "", (), Basis.ASK, "Close  or\nmerge?")
+    search = lambda batch: {b.id: question for b in batch}  # noqa: E731
+    before = {p.name: p.read_text() for p in (root / "inbox").glob("*.md")}
+    dry = triage.run(dataclasses.replace(_opts(root, apply=False), search=search))
+    assert dry.search_candidates and dry.questions_asked == dry.search_unsettled
+    assert {p.name: p.read_text() for p in (root / "inbox").glob("*.md")} == before
+    done = triage.run(dataclasses.replace(_opts(root, apply=True), search=search))
+    asked = [
+        p
+        for p in (root / "inbox").glob("*.md")
+        if "- Asked 2026-11-11: Close or merge?" in p.read_text()
+    ]
+    # Applying collapses and promotes first, so fewer briefs reach the search than on the dry run.
+    assert asked and len(asked) == done.questions_asked == done.search_unsettled
+    assert {p.stem for p in asked} <= set(synced[-1])

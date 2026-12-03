@@ -4,12 +4,13 @@ import pytest
 from transition import BRIEF_DIRS
 from triage_brief import InboxBrief, load_inbox
 from triage_enrich import DECISION_LABEL, Basis, Fill
-from triage_promote import Gate, Question, ask, depends_on_nothing, promote
+from triage_promote import SEARCHED, Gate, Unsettled, depends_on_nothing, promote, record
 
 from tests.queue_helpers import inbox_text, make_inbox
 
 READY = dict(goal="Ship it.", criteria=("It ships.",), blocked_by="[]")
 GATE = Gate({"o/r#1", "o/r#2"}.__contains__)
+TODAY = "2026-12-03"
 
 
 def _brief(tmp_path, **kw):
@@ -147,8 +148,8 @@ def _searched(basis, context, question=""):
 
 def test_a_raw_capture_citing_nothing_needs_a_search_not_a_fill(tmp_path):
     capture = _capture(tmp_path)
-    assert GATE.needs_search(capture) and not GATE.needs_fill(capture)
-    assert not GATE.needs_search(_brief(tmp_path, title="Fix o/r#1"))
+    assert GATE.needs_search(capture, TODAY) and not GATE.needs_fill(capture)
+    assert not GATE.needs_search(_brief(tmp_path, title="Fix o/r#1"), TODAY)
 
 
 def test_a_raw_capture_promotes_on_work_the_search_found(tmp_path):
@@ -170,19 +171,49 @@ def test_a_labelled_decision_promotes_and_an_unlabelled_or_invented_one_does_not
     assert GATE.searched(_capture(tmp_path), _searched(Basis.DECIDED, invented)) is None
 
 
-def test_a_question_never_promotes_and_is_written_to_the_brief_s_notes(tmp_path):
+def test_a_question_never_promotes_is_written_flat_and_waits_out_the_cooldown(tmp_path):
     capture = _capture(tmp_path)
     capture.path.write_text(capture.text)
-    fill = _searched(Basis.ASK, "", "Close or merge? Recommend close.")
+    fill = _searched(Basis.ASK, "", "Close or merge?\n\n## Goal\nRecommend close.")
     outcome = GATE.search_all([capture], lambda batch: {capture.id: fill}, size=5, jobs=1)
-    assert outcome.promotions == [] and [q.text for q in outcome.questions] == [fill.question]
-    assert ask(outcome.questions[0], tmp_path, "2026-12-03")
+    flat = "Close or merge? ## Goal Recommend close."
+    assert outcome.promotions == [] and [u.question for u in outcome.unsettled] == [flat]
+    assert record(outcome.unsettled[0], tmp_path, TODAY)
     asked = InboxBrief(capture.path, capture.path.read_text())
-    assert "- Asked 2026-12-03: Close or merge? Recommend close." in asked.text
-    assert not GATE.needs_search(asked)
+    assert f"- Asked {TODAY}: {flat}" in asked.text and asked.fields[SEARCHED] == TODAY
+    assert not GATE.needs_search(asked, "2026-12-09")
+    assert GATE.needs_search(asked, "2026-12-10")
 
 
-def test_a_question_is_not_written_over_a_brief_changed_since_it_was_read(tmp_path):
+def test_a_failed_search_is_stamped_without_a_question(tmp_path):
+    fill = _searched(Basis.FOUND, "Tracked in o/r#9.")
+    outcome = GATE.search_all([_capture(tmp_path)], lambda b: {"clear-down-open-prs": fill}, 5, 1)
+    written = outcome.unsettled[0].written(TODAY)
+    assert outcome.unsettled[0].question == "" and "- Asked" not in written.text
+    assert written.fields[SEARCHED] == TODAY
+
+
+def test_a_repeated_question_is_not_written_twice_and_earlier_notes_are_kept(tmp_path):
+    once = Unsettled(_capture(tmp_path), "Which?").written(TODAY)
+    noted = once.with_section("Notes / open questions", f"Keep this.\n- Asked {TODAY}: Which?")
+    twice = Unsettled(noted, "Which?").written("2026-12-10")
+    assert twice.text.count("Which?") == 1 and "Keep this." in twice.text
+
+
+def test_an_invented_source_in_the_goal_or_criteria_keeps_a_found_fill_back(tmp_path):
+    goal = Fill("Close o/r#9.", ("Zero open PRs.",), "Tracked in o/r#1.", (), Basis.FOUND)
+    criteria = Fill("Close them.", ("o/r#9 is merged.",), "Tracked in o/r#1.", (), Basis.FOUND)
+    assert GATE.searched(_capture(tmp_path), goal) is None
+    assert GATE.searched(_capture(tmp_path), criteria) is None
+
+
+def test_a_brief_citing_itself_has_found_nothing(tmp_path):
+    gate = Gate({"inbox/clear-down-open-prs.md", "o/r#1"}.__contains__)
+    own = _searched(Basis.FOUND, "See inbox/clear-down-open-prs.md.")
+    assert gate.searched(_capture(tmp_path), own) is None
+
+
+def test_a_search_stamp_is_not_written_over_a_brief_changed_since_it_was_read(tmp_path):
     capture = _capture(tmp_path)
     capture.path.write_text(capture.text + "edited\n")
-    assert not ask(Question(capture, "Which?"), tmp_path, "2026-12-03")
+    assert not record(Unsettled(capture, "Which?"), tmp_path, TODAY)

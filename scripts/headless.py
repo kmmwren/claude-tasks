@@ -204,13 +204,19 @@ class Toolset:
 
     allowed: tuple[str, ...] = ()
     dirs: tuple[str, ...] = ()
+    readers: tuple[str, ...] = ()
+    """Built-in file readers, allowed only inside the working directory and `dirs`."""
 
     def args(self) -> list[str]:
-        if not self.allowed:
+        if not (self.allowed or self.readers):
             return ["--tools", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}']
-        builtins = sorted({t.split("(")[0] for t in self.allowed if not t.startswith("mcp__")})
+        named = {t.split("(")[0] for t in self.allowed if not t.startswith("mcp__")}
         dirs = [str(pathlib.Path(d).expanduser()) for d in self.dirs]
-        return ["--tools", ",".join(builtins), "--allowedTools", *self.allowed, "--add-dir", *dirs]
+        return [
+            *("--tools", ",".join(sorted({*named, *self.readers}))),
+            *(["--allowedTools", *self.allowed] if self.allowed else []),
+            *(["--add-dir", *dirs] if dirs else []),
+        ]
 
 
 NO_TOOLS = Toolset()

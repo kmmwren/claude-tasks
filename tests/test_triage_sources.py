@@ -10,6 +10,7 @@ from triage_sources import (
     PrState,
     checkable,
     cited_sources,
+    cites_brief,
     gh_resolves,
     grounded,
     holds,
@@ -218,6 +219,11 @@ def test_gh_resolves_treats_a_missing_gh_as_not_found(monkeypatch):
         ("https://panaseer.atlassian.net/wiki/spaces/X/pages/1", False),
         ("ABC-1", False),
         ("add_task.py", False),
+        ("https://docs.python.org/3/library/re.html", False),
+        ("https://github.com/o/r/pull/3/files", True),
+        ("http://github.com/o/r/pull/3", True),
+        ("opt/fake/run.py", True),
+        ("../made/up.py", True),
     ],
 )
 def test_only_sources_live_sources_can_confirm_are_checkable(source, ok):
@@ -237,3 +243,23 @@ def test_an_invented_checkable_source_fails_a_search_fill_even_beside_a_real_one
     assert not self_grounded("See o/r#1 and o/r#9.", {"o/r#1"}.__contains__)
     assert not holds("Decided; see o/r#9.", {"o/r#1"}.__contains__)
     assert holds("Decided, per ABC-1.", lambda _: False)
+
+
+@pytest.mark.parametrize(
+    "invented",
+    [
+        "https://github.com/o/r/pull/7/files",
+        "http://github.com/o/r/pull/7",
+        "https://github.com/o/r/commit/abc123",
+        "opt/fake/run.py",
+        "../made/up.py",
+    ],
+)
+def test_a_citation_of_a_shape_live_sources_cannot_resolve_fails_closed(tmp_path, invented):
+    live = LiveSources(tmp_path, gh=lambda _: False, prs=lambda _r, _n: None)
+    assert not holds(f"See {invented}.", live)
+
+
+def test_a_brief_is_named_by_its_folder_path_wherever_it_sits():
+    assert cites_brief("~/work-tasks/inbox/clear-down.md", "clear-down")
+    assert not cites_brief("ready/clear-down-later.md", "clear-down")

@@ -7,8 +7,9 @@ disk below a generic root, a GitHub issue or an open PR (a merged or closed PR n
 one whose state could not be read is unverified), a file or tree on a live branch, or another
 brief in the queue. Text an LLM wrote may cite only
 sources already in the brief it came from, so an invented reference can never carry a brief to
-ready/. Bare file names and ticket keys are recognised but cannot be checked, so they never
-qualify a brief on their own.
+ready/. Bare file names, ticket keys and links off GitHub are recognised but cannot be checked,
+so they never qualify a brief on their own; any other citation must resolve, so the check fails
+closed on a shape it does not know.
 
 Stdlib only.
 """
@@ -32,6 +33,7 @@ NOT_TICKETS = frozenset({"UTF", "SHA", "ISO", "RFC", "TLS", "HTTP", "ES", "PEP"}
 GH_ISSUE = re.compile(r"(?:https://github\.com/)?([\w.-]+/[\w.-]+)(?:/(?:pull|issues)/|#)(\d+)")
 GH_TREE = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/(?:tree|blob)/(\S+)")
 QUEUE_BRIEF = re.compile(r"(?:inbox|ready|in-progress|blocked|done|parked)/([\w.-]+)\.md")
+OFF_GITHUB = re.compile(r"https?://(?!(?:www\.)?github\.com/)")
 
 DIR_DEPTH_MIN = 3
 
@@ -139,11 +141,15 @@ class LiveSources:
 
 
 def checkable(source: str) -> bool:
-    """A source LiveSources can confirm; Slack and Confluence links and bare names cannot be checked."""
-    matched = (
-        GH_ISSUE.fullmatch(source) or GH_TREE.fullmatch(source) or QUEUE_BRIEF.fullmatch(source)
-    )
-    return bool(matched) or source.startswith(("~", "/"))
+    """Fails closed: only a link off GitHub, a ticket key or a bare file name escapes the existence check."""
+    if OFF_GITHUB.match(source) or re.fullmatch(_TICKET, source):
+        return False
+    return "/" in source or "#" in source
+
+
+def cites_brief(source: str, brief_id: str) -> bool:
+    """`source` names the queue brief `brief_id`, by its folder path."""
+    return any(m[1] == brief_id for m in QUEUE_BRIEF.finditer(source))
 
 
 def checkable_cited(generated: str) -> list[str]:

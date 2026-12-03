@@ -7,13 +7,16 @@ A brief is promoted when goal, criteria and context are real (not stubs) and it 
 in the brief as it was filed and exists right now, since that is what catches an invented source;
 a brief promoted as filed has no generated text to check. A brief citing nothing live is searched
 instead: the fill must cite a live source it found, or be labelled as Claude's decision and cite
-none that is invented. A fill that fails the gate, or names a blocker, leaves the brief in the
-inbox untouched; a search that ends in a question writes it to the brief's notes.
+none that is invented; no generated field may cite a source that does not resolve, nor the
+brief itself. A fill that fails the gate, or names a blocker, leaves the brief in the inbox; a
+searched brief left there is stamped so it waits a week before the next search, and a question
+the search could not settle is written to its notes.
 
 Stdlib only.
 """
 
 import dataclasses
+import datetime
 import pathlib
 from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -24,11 +27,19 @@ from readiness import section
 from transition import BRIEF_DIRS, find_brief, move_brief
 from triage_brief import InboxBrief
 from triage_enrich import DECISION_LABEL, Basis, Fill, PredictFn, apply_fill
-from triage_sources import SourceCheck, cited_sources, grounded, holds, self_grounded
+from triage_sources import (
+    SourceCheck,
+    cited_sources,
+    cites_brief,
+    grounded,
+    holds,
+    self_grounded,
+)
 
 SOURCE_LIST_MAX = 5
 NOTES = "Notes / open questions"
-ASKED = "asked"
+SEARCHED = "searched"
+SEARCH_COOLDOWN = datetime.timedelta(days=7)
 NO_NOTES = frozenset({"", "_none_"})
 
 
@@ -52,27 +63,42 @@ def batches(briefs: Sequence[InboxBrief], size: int) -> Iterator[Sequence[InboxB
 
 
 @dataclasses.dataclass(frozen=True)
-class Question:
-    """The one question a search could not settle without Katherine."""
+class Unsettled:
+    """A searched brief left in the inbox, with the question only its owner can settle, if any."""
 
     brief: InboxBrief
-    text: str
+    question: str = ""
 
-    def asked(self, today: str) -> InboxBrief:
+    def written(self, today: str) -> InboxBrief:
+        stamped = self.brief.with_field(SEARCHED, today)
         notes = section(self.brief.text, NOTES).strip()
+        if not self.question or self.question in notes:
+            return stamped
         kept = "" if notes in NO_NOTES else f"{notes}\n"
-        body = f"{kept}- Asked {today}: {self.text}"
-        return self.brief.with_section(NOTES, body).with_field(ASKED, today)
+        return stamped.with_section(NOTES, f"{kept}- Asked {today}: {self.question}")
 
 
 @dataclasses.dataclass(frozen=True)
 class SearchOutcome:
     promotions: list[Promotion] = dataclasses.field(default_factory=list)
-    questions: list[Question] = dataclasses.field(default_factory=list)
+    unsettled: list[Unsettled] = dataclasses.field(default_factory=list)
 
 
 def _incomplete(brief: InboxBrief) -> bool:
     return bool(brief.missing) or not declares_dependencies(brief.fields)
+
+
+def _searched_recently(brief: InboxBrief, today: str) -> bool:
+    try:
+        last = datetime.date.fromisoformat(brief.fields.get(SEARCHED, ""))
+    except ValueError:
+        return False
+    return datetime.date.fromisoformat(today) - last < SEARCH_COOLDOWN
+
+
+def _unsettled(brief: InboxBrief, fill: Fill) -> Unsettled:
+    question = " ".join(fill.question.split()) if fill.basis is Basis.ASK else ""
+    return Unsettled(brief, question)
 
 
 def _fills(
@@ -121,29 +147,35 @@ class Gate:
         reason = "missing fields filled from the brief"
         return Promotion(brief, candidate, reason) if self.passes(candidate, brief) else None
 
-    def backed(self, fill: Fill) -> bool:
-        """A searched fill holds up: found work cites a live source, a decision is labelled and invents none."""
+    def apart_from(self, brief: InboxBrief) -> SourceCheck:
+        """`exists`, except that a brief never counts as a source for itself."""
+        return lambda source: not cites_brief(source, brief.id) and self.exists(source)
+
+    def backed(self, brief: InboxBrief, fill: Fill) -> bool:
+        """A searched fill invents no source; found work cites a live one, a decision is labelled."""
+        exists = self.apart_from(brief)
         match fill.basis:
             case Basis.FOUND:
-                return self_grounded(fill.context, self.exists)
+                return self_grounded(fill.context, exists) and holds(fill.text, exists)
             case Basis.DECIDED:
-                return fill.context.startswith(DECISION_LABEL) and holds(fill.context, self.exists)
+                return fill.context.startswith(DECISION_LABEL) and holds(fill.text, exists)
             case _:
                 return False
 
     def searched(self, brief: InboxBrief, fill: Fill) -> Promotion | None:
         candidate = apply_fill(brief, fill)
         reason = f"filled by search ({fill.basis})"
-        ok = self.complete(candidate) and self.backed(fill)
+        ok = self.complete(candidate) and self.backed(brief, fill)
         return Promotion(brief, candidate, reason) if ok else None
 
     def needs_fill(self, brief: InboxBrief) -> bool:
         """Missing fields or no dependency declaration, but cites a live source a fill could ground its context in."""
         return _incomplete(brief) and bool(self.live_sources(brief))
 
-    def needs_search(self, brief: InboxBrief) -> bool:
-        """Incomplete, citing nothing live, and not already waiting on a question to Katherine."""
-        return _incomplete(brief) and not brief.fields.get(ASKED) and not self.live_sources(brief)
+    def needs_search(self, brief: InboxBrief, today: str) -> bool:
+        """Incomplete, citing nothing live, and not searched within the cooldown."""
+        fresh = not _searched_recently(brief, today)
+        return _incomplete(brief) and fresh and not self.live_sources(brief)
 
     def enrich_all(
         self, briefs: Sequence[InboxBrief], predict: PredictFn, size: int, jobs: int
@@ -155,11 +187,15 @@ class Gate:
     def search_all(
         self, briefs: Sequence[InboxBrief], search: PredictFn, size: int, jobs: int
     ) -> SearchOutcome:
-        """Search for every brief; keep the fills that pass and the questions it could not settle."""
-        fills = _fills(briefs, search, size, jobs)
-        found = (self.searched(b, f) for b, f in fills)
-        asks = (Question(b, f.question) for b, f in fills if f.basis is Basis.ASK and f.question)
-        return SearchOutcome([p for p in found if p is not None], list(asks))
+        """Search for every brief; keep the fills that pass and note the briefs left unsettled."""
+        outcome = SearchOutcome()
+        for brief, fill in _fills(briefs, search, size, jobs):
+            promotion = self.searched(brief, fill)
+            if promotion is None:
+                outcome.unsettled.append(_unsettled(brief, fill))
+            else:
+                outcome.promotions.append(promotion)
+        return outcome
 
 
 def already_triaged(brief: InboxBrief, root: pathlib.Path) -> bool:
@@ -168,13 +204,13 @@ def already_triaged(brief: InboxBrief, root: pathlib.Path) -> bool:
     return twin is not None and twin.parent.name in BRIEF_DIRS
 
 
-def ask(question: Question, root: pathlib.Path, today: str) -> bool:
-    """Write the question into the brief's notes, unless the brief changed since it was read."""
-    brief = question.brief
+def record(unsettled: Unsettled, root: pathlib.Path, today: str) -> bool:
+    """Stamp the search, and any question, into the brief, unless it changed since it was read."""
+    brief = unsettled.brief
     with require_lock(root):
         if not brief.path.exists() or brief.path.read_text() != brief.text:
             return False
-        atomic_write(brief.path, question.asked(today).text)
+        atomic_write(brief.path, unsettled.written(today).text)
     return True
 
 

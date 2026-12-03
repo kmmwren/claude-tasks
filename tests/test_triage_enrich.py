@@ -126,6 +126,7 @@ def test_search_asks_with_read_only_tools_and_keeps_the_basis_and_question(brief
 def test_search_tools_are_read_only():
     args = " ".join(SEARCH_TOOLS.args())
     assert "Write" not in args and "Edit" not in args and "bypass" not in args
+    assert not {"Read", "Grep", "Glob"} & set(SEARCH_TOOLS.allowed)
     shell = [t for t in SEARCH_TOOLS.allowed if t.startswith("Bash")]
     assert shell and all(
         t.startswith(("Bash(gh search:", "Bash(gh pr view:", "Bash(gh issue view:")) for t in shell

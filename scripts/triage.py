@@ -71,7 +71,7 @@ from triage_collapse import Collapse, apply_collapse, plan_collapses
 from triage_declare import declare_empty
 from triage_enrich import Fill, PredictFn, claude_predict, claude_search
 from triage_evidence import PrStates, cited_pulls
-from triage_promote import Gate, Promotion, Question, SearchOutcome, ask, promote
+from triage_promote import Gate, Promotion, SearchOutcome, Unsettled, promote, record
 from triage_route import Decision, Router, RouterCli, routes_by_project, routes_plan
 from triage_sources import LiveSources
 from triage_unchecked import clear_checked, load_unchecked, repeat_moves
@@ -92,6 +92,7 @@ class Report:
     search_candidates: int = 0
     promoted_searched: int = 0
     questions_asked: int = 0
+    search_unsettled: int = 0
     changed_underfoot: int = 0
     duplicates: int = 0
     ready_checked: int = 0
@@ -189,8 +190,9 @@ def _candidates(opts: Options, report: Report, skip: Collection[str]) -> Candida
 
 
 def _search(opts: Options, report: Report, inbox: Sequence[InboxBrief]) -> SearchOutcome:
-    """Search for the briefs that cite nothing live, so a raw capture is filled from what exists."""
-    to_search = [b for b in inbox if opts.gate.needs_search(b)][: opts.limit]
+    """Search for the briefs that cite nothing live, within what `--limit` leaves after the fills."""
+    left = None if opts.limit is None else max(0, opts.limit - report.enrich_candidates)
+    to_search = [b for b in inbox if opts.gate.needs_search(b, opts.today)][:left]
     report.search_candidates = len(to_search)
     if not opts.search:
         return SearchOutcome()
@@ -199,11 +201,14 @@ def _search(opts: Options, report: Report, inbox: Sequence[InboxBrief]) -> Searc
     return outcome
 
 
-def _ask_all(questions: Sequence[Question], opts: Options, report: Report) -> list[str]:
-    """Write each search's question into its brief; a dry run writes nothing."""
-    asked = [q.brief.id for q in questions if opts.apply and ask(q, opts.root, opts.today)]
-    report.questions_asked = len(asked) if opts.apply else len(questions)
-    return asked
+def _record_unsettled(unsettled: Sequence[Unsettled], opts: Options, report: Report) -> list[str]:
+    """Stamp each brief the search left, with its question; a dry run writes nothing."""
+    written = {u.brief.id for u in unsettled if opts.apply and record(u, opts.root, opts.today)}
+    kept = [u for u in unsettled if not opts.apply or u.brief.id in written]
+    report.search_unsettled = len(kept)
+    report.questions_asked = sum(1 for u in kept if u.question)
+    report.changed_underfoot += len(unsettled) - len(kept)
+    return sorted(written)
 
 
 def _promote_all(promotions: Sequence[Promotion], opts: Options, report: Report) -> list[Promotion]:
@@ -290,7 +295,7 @@ class Standing:
     verdicts: list[Verdict]
     inbox: dict[str, InboxBrief]
     dupes: Mapping[str, str]
-    promoted: list[str]
+    written: list[str]
     routable: list[InboxBrief]
     ready_repeats: Mapping[str, str]
 
@@ -323,12 +328,12 @@ def _classify_and_promote(
     inbox = [b for b in load_inbox(opts.root) if b.id not in finished_inbox]
     verdicts = _classify(opts, report, log, fixed, found.promotions, inbox)
     promoted = _promote_and_record(opts, report, log, verdicts, found.promotions)
-    asked = _ask_all(found.searched.questions, opts, report)
+    stamped = _record_unsettled(found.searched.unsettled, opts, report)
     standing = [v for v in verdicts if v.brief_id not in retired]
     routable = _routable(found.promotions, promoted, opts.apply)
     ready_repeats = unchecked_duplicate_map(groups)
     return Standing(
-        standing, {b.id: b for b in inbox}, dupes, [*promoted, *asked], routable, ready_repeats
+        standing, {b.id: b for b in inbox}, dupes, [*promoted, *stamped], routable, ready_repeats
     )
 
 
@@ -423,7 +428,7 @@ def run(opts: Options) -> Report:
     touched += _declare(opts, report)
     finished = _evidence(opts, retired)
     standing = _classify_and_promote(opts, report, log, retired, finished)
-    touched += standing.promoted
+    touched += standing.written
     dupe_moves = verdict_moves(standing.verdicts, standing.inbox, standing.dupes)
     unchecked = load_unchecked(opts.root)
     ready_moves = repeat_moves(unchecked, standing.ready_repeats, {m.brief_id for m in finished})
@@ -481,7 +486,9 @@ def _parser() -> argparse.ArgumentParser:
     ap.add_argument("--model", default="sonnet")
     ap.add_argument("--batch-size", type=int, default=15)
     ap.add_argument("--jobs", type=int, default=3)
-    ap.add_argument("--limit", type=int, help="enrich at most this many briefs")
+    ap.add_argument(
+        "--limit", type=int, help="fill or search at most this many briefs between them"
+    )
     return ap
 
 
