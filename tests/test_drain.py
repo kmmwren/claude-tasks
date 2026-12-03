@@ -397,6 +397,63 @@ def test_recorded_facts_evidence_counts_as_a_reference(tmp_path):
     assert _flagged(_measure(repo), "done_without_reference") == []
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        "## Success criteria\n\n- [x] one\n- [x] two\n",
+        "## Success criteria\n\n- [X] one\n\n## Execution log\n\nnothing\n",
+    ],
+    ids=["all ticked", "capital X"],
+)
+def test_a_brief_whose_success_criteria_are_all_ticked_is_not_flagged(tmp_path, body):
+    repo = _repo(tmp_path)
+    _ready_then_done(repo, "ticked", body=body)
+
+    assert _flagged(_measure(repo), "done_without_reference") == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "## Success criteria\n\n- [x] one\n- [ ] two\n",
+        "## Success criteria\n\n",
+        "## Success criteria\n\nprose and no checklist\n",
+        "## Goal\n\n- [x] ticked outside the criteria section\n",
+    ],
+    ids=["one unticked", "empty section", "no checklist", "no section"],
+)
+def test_criteria_that_are_not_all_ticked_or_are_absent_still_flag_the_brief(tmp_path, body):
+    repo = _repo(tmp_path)
+    _ready_then_done(repo, "unproven", body=body)
+
+    assert _flagged(_measure(repo), "done_without_reference") == ["unproven"]
+
+
+@pytest.mark.parametrize("outcome", ["answered", "expired"])
+def test_a_question_closed_with_an_outcome_and_answer_time_is_not_flagged(tmp_path, outcome):
+    repo = _repo(tmp_path)
+    front = f"type: question\noutcome: {outcome}\nanswered_at: 2026-12-01T10:00:00Z\n"
+    _ready_then_done(repo, "q-closed", front=front)
+
+    assert _flagged(_measure(repo), "done_without_reference") == []
+
+
+@pytest.mark.parametrize(
+    "front",
+    [
+        "type: question\noutcome: open\n",
+        "type: question\noutcome: answered\n",
+        "outcome: answered\nanswered_at: 2026-12-01T10:00:00Z\n",
+    ],
+    ids=["open", "no answered_at", "not a question"],
+)
+def test_a_question_still_open_or_unanswered_in_done_is_flagged(tmp_path, front):
+    repo = _repo(tmp_path)
+    _ready_then_done(repo, "q-open", front=front)
+
+    assert _flagged(_measure(repo), "done_without_reference") == ["q-open"]
+
+
 def test_the_reference_is_read_from_where_the_brief_is_now(tmp_path):
     repo = _repo(tmp_path)
     _ready_then_done(repo, "moved-on")

@@ -16,7 +16,9 @@ import re
 
 from _paths import TASK_DIRS, warn
 from deps import fm
+from done_guard import criteria_count, unticked_criteria
 from facts import lacks_evidence
+from triage_questions import ANSWERED
 
 LOGS = (
     "routed.jsonl",
@@ -24,6 +26,8 @@ LOGS = (
 )  # a brief deleted from an open folder is accounted for by either
 UNRECORDED = "unrecorded"
 SUPERSEDED = "superseded"
+QUESTION = "question"
+EXPIRED = "expired"  # a question closed on its default, as against ANSWERED by her
 # Only these two sections can say the work was done; Context may cite the PR that motivated it.
 _SECTIONS = re.compile(
     r"^## (?:Success criteria|Execution log)[ \t]*\n(.*?)(?=^## |\Z)", re.M | re.S
@@ -100,8 +104,24 @@ class Briefs:
         return bool(
             fields.get("closed_evidence")
             or self._supersession_exists(brief_id, fields.get("superseded_by", ""))
+            or self._all_criteria_ticked(text)
+            or self._question_closed(fields)
             or _REFERENCE.search("\n".join(_SECTIONS.findall(text)))
             or not lacks_evidence(self.root, brief_id)
+        )
+
+    @staticmethod
+    def _all_criteria_ticked(text: str) -> bool:
+        """At least one success criterion and none left open: the ticks are the evidence."""
+        return criteria_count(text) > 0 and not unticked_criteria(text)
+
+    @staticmethod
+    def _question_closed(fields: dict[str, str]) -> bool:
+        """A question the store closed, answered or expired on its default; an open one has neither."""
+        return (
+            fields.get("type") == QUESTION
+            and fields.get("outcome") in (ANSWERED, EXPIRED)
+            and bool(fields.get("answered_at"))
         )
 
     def _supersession_exists(self, brief_id: str, value: str) -> bool:
