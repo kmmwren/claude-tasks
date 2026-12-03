@@ -508,6 +508,46 @@ def test_an_oldest_brief_at_the_limit_is_not_a_problem(tmp_path):
     assert not _has(_measure(repo), "oldest inbox brief")
 
 
+QUESTION = "q-0123456789ab"
+
+
+def _ask(repo, question=QUESTION):
+    (repo / "blocked" / f"{question}.md").write_text(brief_text(question, status="blocked"))
+
+
+def test_a_brief_waiting_on_an_open_question_is_counted_but_not_aged(tmp_path):
+    repo = _repo(tmp_path)
+    _file(repo, "asked", NOW - 30 * DAYS, front=f"blockers: [{QUESTION}]\n")
+    _file(repo, "stuck", NOW - 5 * DAYS)
+    _ask(repo)
+
+    result = _measure(repo)
+
+    assert (result.inbox, result.awaiting_answer, result.oldest_days) == (2, 1, 5.0)
+    assert not _has(result, "oldest inbox brief")
+
+
+def test_a_brief_whose_question_was_answered_ages_again(tmp_path):
+    repo = _repo(tmp_path)
+    _file(repo, "asked", NOW - 30 * DAYS, front=f"blockers: [{QUESTION}]\n")
+    (repo / "done" / f"{QUESTION}.md").write_text(brief_text(QUESTION, status="done"))
+
+    result = _measure(repo)
+
+    assert (result.awaiting_answer, result.oldest_days) == (0, 30.0)
+    assert _has(result, "oldest inbox brief is 30.0 days old")
+
+
+def test_a_brief_with_a_blocker_that_is_not_a_question_still_ages(tmp_path):
+    repo = _repo(tmp_path)
+    _file(repo, "held", NOW - 20 * DAYS, front="blockers: [external:vendor, not-a-question]\n")
+    _ask(repo, "not-a-question")
+
+    result = _measure(repo)
+
+    assert (result.awaiting_answer, result.oldest_days) == (0, 20.0)
+
+
 # --- what triage did ---------------------------------------------------------------------------
 
 
@@ -559,6 +599,7 @@ def test_the_command_exits_0_when_nothing_is_wrong_and_prints_every_measure_as_j
     assert data == {
         "inbox": 0,
         "oldest_days": 0.0,
+        "awaiting_answer": 0,
         "arrived_24h": 0,
         "left_24h": 0,
         "problem": None,
@@ -615,6 +656,7 @@ def test_the_command_prints_a_summary_line_without_json(tmp_path, capsys):
 
     assert code == 0
     assert "inbox empty 7/7 days" in out.out and out.out.rstrip().endswith("ok")
+    assert "inbox 0 (0 awaiting an answer)" in out.out
 
 
 def test_a_directory_git_cannot_read_exits_2_with_a_message_never_green(tmp_path, capsys):

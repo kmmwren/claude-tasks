@@ -8,6 +8,7 @@ The owner's tests, each from his own words:
 and a third, that neither number is gamed: a brief is not closed into Done, or deleted, to tidy a count.
 
   inbox, oldest_days            briefs in inbox/ now, and the age of the oldest (first commit into inbox/)
+  awaiting_answer               inbox briefs blocked on an open question to the owner; not aged, automation cannot move them
   arrived_24h, left_24h         briefs that entered / left inbox/ in the last 24 hours
   window_days, days             the complete local days measured, one row each, plus today (`partial`)
   inbox_zero_days               complete days that ended with an empty inbox
@@ -37,13 +38,14 @@ import dataclasses
 import datetime as dt
 import json
 import pathlib
+import re
 import subprocess
 import sys
 from collections.abc import Collection, Iterable, Iterator, Sequence
 
 from _dates import parse_moment
 from _paths import TASK_DIRS, resolve_root, warn
-from deps import fm
+from deps import fm, parse_list
 from drain_evidence import Briefs, DrainError, recorded_ids
 from triage_runs import RunTotals, totals
 
@@ -58,6 +60,8 @@ FINISHABLE = (READY, *IN_FLIGHT)  # a move from here into done is throughput, if
 NOT_THROUGHPUT = ("wont-do", "superseded", "duplicate")  # closed without the work being done
 NEW, DELETED = "new", "deleted"  # a filing has no source folder, a delete no destination
 _COMMIT = "\x01"  # prefixes the commit-time line of `git log --format`
+QUESTION_ID = re.compile(r"q-[0-9a-f]{12}")  # questions_store names one q-<uuid4 hex[:12]>
+OPEN_QUESTIONS = "blocked"  # a question is open while blocked/<id>.md exists, closed once in done/
 
 
 @dataclasses.dataclass(frozen=True)
@@ -93,6 +97,7 @@ class Day:
 class Drain:
     inbox: int
     oldest_days: float
+    awaiting_answer: int
     arrived_24h: int
     left_24h: int
     problems: tuple[str, ...]
@@ -115,7 +120,10 @@ class Drain:
     def as_json(self) -> dict[str, object]:
         """The existing keys first, then the flow measures."""
         data = dataclasses.asdict(self)
-        legacy = {k: data.pop(k) for k in ("inbox", "oldest_days", "arrived_24h", "left_24h")}
+        legacy = {
+            k: data.pop(k)
+            for k in ("inbox", "oldest_days", "awaiting_answer", "arrived_24h", "left_24h")
+        }
         return {**legacy, "problem": self.problem, **data}
 
 
@@ -189,11 +197,27 @@ def _first_filed(root: pathlib.Path) -> dict[str, dt.datetime]:
 # --- the oldest brief -------------------------------------------------------------------------
 
 
-def _created(path: pathlib.Path) -> dt.datetime | None:
+def _fields(path: pathlib.Path) -> dict[str, str]:
     try:
-        return parse_moment(fm(path.read_text(encoding="utf-8")).get("created", ""))
+        return fm(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError) as e:
         raise DrainError(f"cannot read {path}: {e}") from e
+
+
+def _created(path: pathlib.Path) -> dt.datetime | None:
+    return parse_moment(_fields(path).get("created", ""))
+
+
+def _awaits_answer(root: pathlib.Path, path: pathlib.Path) -> bool:
+    """True when a `blockers:` entry names a question still open (its file is in blocked/).
+
+    Such a brief waits on the owner, so ageing it would measure her, not the automation; once the
+    question is answered and moved to done/ the brief ages again, which exposes one stuck after.
+    """
+    names = parse_list(_fields(path).get("blockers", ""))
+    return any(
+        QUESTION_ID.fullmatch(n) and (root / OPEN_QUESTIONS / f"{n}.md").exists() for n in names
+    )
 
 
 def _oldest_days(root: pathlib.Path, briefs: Iterable[pathlib.Path], now: dt.datetime) -> float:
@@ -345,10 +369,12 @@ def measure(
     complete, partial = rows[:-1], rows[-1:]
     recent = [m for m in moves if m.at > now - DAY]
     inbox_files = sorted((root / INBOX).glob("*.md"))
-    oldest = _oldest_days(root, inbox_files, now)
+    awaiting = {p for p in inbox_files if _awaits_answer(root, p)}
+    oldest = _oldest_days(root, [p for p in inbox_files if p not in awaiting], now)
     return Drain(
         inbox=len(inbox_files),
         oldest_days=oldest,
+        awaiting_answer=len(awaiting),
         arrived_24h=len({m.brief for m in recent if m.target == INBOX}),
         left_24h=len({m.brief for m in recent if m.source == INBOX}),
         problems=tuple(_problems(complete, partial, oldest, WINDOW_DAYS)),
@@ -364,7 +390,7 @@ def measure(
 
 def _summary(r: Drain) -> str:
     return (
-        f"inbox {r.inbox}, oldest {r.oldest_days} days, arrived {r.arrived_24h}, left {r.left_24h} (24h); "
+        f"inbox {r.inbox} ({r.awaiting_answer} awaiting an answer), oldest {r.oldest_days} days, arrived {r.arrived_24h}, left {r.left_24h} (24h); "
         f"inbox empty {r.inbox_zero_days}/{r.window_days} days, ready +{r.ready_in_window} "
         f"done {r.ready_done_window} (closed other {r.ready_closed_other_window}): {r.problem or 'ok'}"
     )
