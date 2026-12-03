@@ -311,6 +311,9 @@ class Hygiene:
     interval: dt.timedelta
     engine: Engine
     leaser: HygieneLeaser
+    deterministic_interval: dt.timedelta | None = (
+        None  # None: the deterministic phase uses `interval`
+    )
 
     def run(self, now: dt.datetime) -> HygieneResult:
         """Run the due phases that can run now; the reports name what needs a person.
@@ -339,10 +342,14 @@ class Hygiene:
     def _due(self, now: dt.datetime) -> list[Phase]:
         return [p for p in Phase if self.engine.steps_of(p) and self._is_due(p, now)]
 
+    def _interval_of(self, phase: Phase) -> dt.timedelta:
+        own = self.deterministic_interval
+        return own if phase is Phase.DETERMINISTIC and own is not None else self.interval
+
     def _is_due(self, phase: Phase, now: dt.datetime) -> bool:
         """No run recent enough, or the last one skipped a step this environment can run."""
         last = LastRun.read(self.root, phase.value)
-        if last is None or not last.fresh(now, self.interval):
+        if last is None or not last.fresh(now, self._interval_of(phase)):
             return True
         return self.engine.can_run_skipped(phase, skipped_in(last))
 

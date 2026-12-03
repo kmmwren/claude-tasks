@@ -653,3 +653,15 @@ def test_a_brief_moved_away_mid_scan_is_skipped_and_the_rest_still_run(
     add_brief(clone, "b-good", not_before=PAST)
     vanish_on_first_read(ghost)
     assert maintainer(clone, []).tick().claimed == ("b-good",)
+
+
+def test_the_deterministic_interval_from_the_settings_paces_the_tidy_up(tmp_path):
+    from tests.test_hygiene import A, Runner
+
+    clone = queue_repo(tmp_path)
+    settings = settings_for(clone, deterministic_interval=dt.timedelta(minutes=30))
+    runner = Runner()
+    engine = hygiene_engine(clone, runner, A)
+    maintainer(clone, [], engine=engine, settings=settings).tick()
+    maintainer(clone, [], now=NOW + dt.timedelta(hours=1), engine=engine, settings=settings).tick()
+    assert runner.calls == ["a.py", "a.py"]

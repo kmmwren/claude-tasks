@@ -138,3 +138,16 @@ def test_a_record_stamped_beyond_the_clock_skew_ahead_is_replaced_not_kept(tmp_p
     LastRun("laptop", AT + dt.timedelta(days=3)).write(tmp_path)
     LastRun("laptop", AT).write(tmp_path, now=AT)
     assert LastRun.read(tmp_path, "laptop").at == AT
+
+
+def test_the_deterministic_interval_defaults_to_the_hygiene_interval_and_can_differ(tmp_path):
+    (tmp_path / "tasks.toml").write_text("[maintain]\nhygiene_interval_minutes = 90\n")
+    assert MaintainSettings.load(tmp_path).deterministic_interval == dt.timedelta(minutes=90)
+    (tmp_path / "tasks.toml").write_text(
+        "[maintain]\nhygiene_interval_minutes = 90\ndeterministic_interval_minutes = 30\n"
+    )
+    settings = MaintainSettings.load(tmp_path)
+    assert settings.deterministic_interval == dt.timedelta(minutes=30)
+    assert settings.hygiene_interval == dt.timedelta(minutes=90)
+    (tmp_path / "tasks.toml").write_text("[maintain]\ndeterministic_interval_minutes = 0\n")
+    assert MaintainSettings.load(tmp_path).deterministic_interval == dt.timedelta(hours=4)

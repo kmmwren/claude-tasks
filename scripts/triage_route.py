@@ -107,8 +107,14 @@ class RouterLaunch:
     def argv(self, args: Sequence[str]) -> list[str]:
         return [sys.executable, str(self.script), *args]
 
-    def env(self, reason: str) -> dict[str, str] | None:
-        return None
+    def env(self, reason: str) -> dict[str, str]:
+        """The caller's environment with this interpreter's bin directory first on PATH.
+
+        A scheduled caller's PATH lacks it, and the router's `make` needs the `uv` that lives there.
+        """
+        bin_dir = os.path.dirname(sys.executable)
+        inherited = [p for p in os.environ.get("PATH", "").split(os.pathsep) if p and p != bin_dir]
+        return {**os.environ, "PATH": os.pathsep.join([bin_dir, *inherited])}
 
 
 @dataclasses.dataclass(frozen=True)

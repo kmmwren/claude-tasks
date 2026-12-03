@@ -20,8 +20,9 @@ def test_a_complete_brief_citing_a_live_source_promotes_as_filed(tmp_path):
     assert GATE.as_filed(_brief(tmp_path, context="Per o/r#2.", **READY)).reason == "ready as filed"
 
 
-def test_a_complete_brief_citing_only_a_dead_source_stays(tmp_path):
-    assert GATE.as_filed(_brief(tmp_path, context="Per o/r#9.", **READY)) is None
+def test_a_complete_brief_promotes_as_filed_whether_or_not_its_sources_are_live(tmp_path):
+    for context in ("Per o/r#9.", "Edit add_task.py, see ABC-1.", "Because."):
+        assert GATE.as_filed(_brief(tmp_path, context=context, **READY)) is not None, context
 
 
 def test_a_context_without_a_source_gains_the_brief_s_live_sources(tmp_path):
@@ -42,8 +43,8 @@ def test_cited_context_is_unchanged_when_nothing_live_to_add(tmp_path):
 def test_the_execution_log_s_tool_name_is_not_a_source(tmp_path):
     b = _brief(tmp_path, context="Because.", **READY)
     assert (
-        GATE.as_filed(InboxBrief(b.path, b.text + "\n## Execution log\n\nfiled by add_task.py\n"))
-        is None
+        "add_task.py"
+        not in InboxBrief(b.path, b.text + "\n## Execution log\n\nfiled by add_task.py\n").sources
     )
 
 

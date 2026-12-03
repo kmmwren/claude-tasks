@@ -1,4 +1,29 @@
-## 2026-12-03 one id is one brief
+## 2026-12-03 the inbox drain is measured, not assumed
+
+Brief: `~/work-tasks/ready/inbox-backlog-drain-rate-in-work.md`.
+
+1. **Outcome check.** `scripts/drain.py --root ~/work-tasks --json` prints `inbox`, `oldest_days`, `arrived_24h`, `left_24h` and `problem`, and exits 1 when `left_24h < arrived_24h` or `oldest_days` exceeds the age limit. All of these are counted from the queue's own git history and files. On the live queue it reads red today (1,073 in inbox, oldest 2026-10-08). The build is done only when the same command reads green on real ticks.
+2. **True constraints.**
+   - Briefs leave inbox at least as fast as they arrive, and the oldest inbox brief's age stays bounded. "It ran", exit 0 or a log line is not proof (her words, decisions/2026-12-03-queue-pipeline-failure-must-be-loud.md).
+   - Capture stays fast; dedup, done-checks and routing run asynchronously (decisions/2026-11-17-capture-stays-fast-hygiene-runs-async.md).
+   - No GitHub Actions (her words, 2026-12-03). The laptop is CPU-bound (load 89 on 12 cores, 2026-12-03). A no-Claude triage dry run costs 23 s of CPU (measured 2026-12-03).
+   - Graceful degradation: a missing tool or PATH entry warns and falls back. No per-machine property (CLAUDE.md).
+   - *Preference:* one `hygiene_interval_minutes` (240, `maintain_config.py:48`) for both phases. It is now an experiment: the deterministic phase needs no Claude capacity, so it gets its own interval.
+3. **Check first.** `drain.py` and its tests come first, against a temporary git queue with adds and moves on known dates. Then a replay against `~/work-tasks` gives the red baseline.
+4. **Already exists.**
+   - `triage_brief.load_inbox`, and the `hygiene.Phase` split into DETERMINISTIC and JUDGEMENT (`hygiene.py:50-58`), whose freshness is `LastRun.fresh(now, self.interval)` (`hygiene.py:342-347`).
+   - `RouterLaunch.env` (`triage_route.py:110`) returns None, so a detached `router land` inherits maintain's PATH (`/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin`). That PATH lacks the interpreter's own bin, which holds `uv`. This is the "make: uv: No such file" in router.log on 2026-11-30 and 2026-12-03.
+5. **Cheapest experiment.** `triage.py --dry-run promote` without `--llm` promotes 0 of 1,073 inbox briefs. 461 of them have every field and declare dependencies. A subagent is counting which `Gate.passes` condition (`triage_promote.py:66-71`) holds them; its result decides the promotion change.
+6. **Waiting.** None; claude-tasks lands by direct push to main.
+7. **Interface.**
+   - New: `drain.py [--root] [--json]`, exit 0 for green and 1 for a problem.
+   - New: `[maintain] deterministic_interval_minutes`, which defaults to `hygiene_interval_minutes` when absent, so other queues keep their behaviour.
+8. **Cost.** `drain.py` runs one `git log` over 24 h of the queue, well under a second. The deterministic phase at a 30-minute interval costs about 48 × 23 s of CPU a day, roughly 1.3 % of one core.
+9. **Risk.** The metric is low risk because it is read-only. The cadence change is medium risk: it writes to the queue, but the code already runs every 4 h, so this only makes it more frequent. Agents build unreviewed, and this session reviews and ships.
+10. **Capture.** The `drain.py` health number, read by a claude-config SessionStart hook and by `queue_freshness.py`, so a slow drain shows as a red number in the next session.
+
+Open decisions (Assumed, for her to rule on): a 30-minute deterministic interval, and a 14-day limit on the age of the oldest inbox brief.
+
 
 1. **Outcome check.** `check_deps.py` reports `duplicate-brief-id` for an id filed in two state folders of a queue or in two queues of one host repo (each queue reports its own briefs), and `--against REF` reports `lost-brief-id` for an id a ref filed that the queue no longer files. `tests/test_brief_ids.py` holds one test per behaviour, each failing when its check is disabled.
 2. **True constraints.** "the most important thing is that I don't lose things" (2026-11-17-triage-never-loses-work.md): a silent drop is the failure to prevent. Checks only report; no script moves or rewrites a brief. A brief closed on purpose moves to done/, so an id vanishing from every folder is always a finding.

@@ -222,7 +222,13 @@ class Maintainer:
         """The tidy-up steps after the wake step, under their own lease; a crash there never unrecords the wake step."""
         engine = self.engine or Engine.for_queue(self.root, self.clock)
         leaser = HygieneLeaser(self._claimer())
-        return Hygiene(self.root, self.settings.hygiene_interval, engine, leaser).run(now)
+        return Hygiene(
+            self.root,
+            self.settings.hygiene_interval,
+            engine,
+            leaser,
+            self.settings.deterministic_interval,
+        ).run(now)
 
     def _work(self, now: dt.datetime) -> TickResult:
         launch = self.launch or _launcher(self.root)

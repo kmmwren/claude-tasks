@@ -7,6 +7,7 @@ maintain_config.py: the `[maintain]` table of tasks.toml, read into typed settin
   max_claims_per_tick = 3
   max_attempts = 3
   hygiene_interval_minutes = 240
+  deterministic_interval_minutes = 30   # the no-Claude hygiene phase; defaults to hygiene_interval_minutes
   run_args = ["--dangerously-skip-permissions"]
   [maintain.laptop]
   interval_minutes = 5
@@ -64,22 +65,21 @@ class MaintainSettings:
     max_attempts: int
     run_args: tuple[str, ...]
     hygiene_interval: dt.timedelta = dt.timedelta(minutes=DEFAULT_HYGIENE_INTERVAL_MINUTES)
+    deterministic_interval: dt.timedelta = dt.timedelta(minutes=DEFAULT_HYGIENE_INTERVAL_MINUTES)
 
     @classmethod
     def load(cls, root: str | os.PathLike[str]) -> "MaintainSettings":
         table = load_config_or_defaults(root, "maintain").get("maintain", {})
         table = table if isinstance(table, dict) else _bad("[maintain]", table, {})
+        hygiene = _positive(table, "hygiene_interval_minutes", DEFAULT_HYGIENE_INTERVAL_MINUTES)
         return cls(
             {tier: _tier_settings(tier, table) for tier in Tier},
             dt.timedelta(minutes=_positive(table, "lease_ttl_minutes", DEFAULT_LEASE_TTL_MINUTES)),
             int(_positive(table, "max_claims_per_tick", DEFAULT_MAX_CLAIMS)),
             int(_positive(table, "max_attempts", DEFAULT_MAX_ATTEMPTS)),
             _words(table, "run_args", DEFAULT_RUN_ARGS),
-            dt.timedelta(
-                minutes=_positive(
-                    table, "hygiene_interval_minutes", DEFAULT_HYGIENE_INTERVAL_MINUTES
-                )
-            ),
+            dt.timedelta(minutes=hygiene),
+            dt.timedelta(minutes=_positive(table, "deterministic_interval_minutes", hygiene)),
         )
 
 

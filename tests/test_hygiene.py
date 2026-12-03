@@ -1,5 +1,6 @@
 """The hygiene tiers: due logic, capacity, failure isolation and the lease they run under."""
 
+import dataclasses
 import datetime as dt
 import os
 import pathlib
@@ -512,3 +513,14 @@ def test_a_release_that_keeps_failing_warns_where_the_lease_stays_and_is_tried_a
     err = capsys.readouterr().err
     assert "hygiene results not published" in err
     assert "any lease of ours stays on origin until it lapses at 11:00Z" in err
+
+
+def test_the_deterministic_phase_has_its_own_interval_and_judgement_keeps_the_hygiene_one(tmp_path):
+    clone = queue_repo(tmp_path)
+    own = dt.timedelta(minutes=30)
+    first = hygiene_for(tmp_path, clone, (A, J), Runner())
+    dataclasses.replace(first, deterministic_interval=own).run(NOW)
+    runner = Runner()
+    later = hygiene_for(tmp_path, clone, (A, J), runner)
+    dataclasses.replace(later, deterministic_interval=own).run(NOW + HOURS)
+    assert runner.calls == ["a.py"]

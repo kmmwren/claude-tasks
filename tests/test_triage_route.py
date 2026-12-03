@@ -1,7 +1,9 @@
 """Tests for triage_route.py: reading the router's plan, deciding per brief, and calling its CLI."""
 
 import json
+import os
 import pathlib
+import sys
 import time
 
 import pytest
@@ -128,3 +130,19 @@ def test_a_router_land_runs_the_router_detached_with_the_callers_environment(tmp
     while not (out.exists() and out.read_text().endswith("\n")) and time.monotonic() < deadline:
         time.sleep(0.05)
     assert out.read_text() == "land\n"
+
+
+def test_a_router_land_puts_the_interpreters_bin_first_on_the_path_of_the_detached_child(
+    tmp_path, monkeypatch
+):
+    out = tmp_path / "land.txt"
+    monkeypatch.setenv("LAND_OUT", str(out))
+    monkeypatch.setenv("PATH", "/opt/homebrew/bin:/usr/bin")
+    monkeypatch.setattr(triage_route, "ROUTER_LOG", tmp_path / "logs" / "router.log")
+    body = "import os\nopen(os.environ['LAND_OUT'], 'w').write(os.environ['PATH'] + '\\n')"
+    _fake_router(tmp_path, body).land()
+    deadline = time.monotonic() + 10
+    while not (out.exists() and out.read_text().endswith("\n")) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    bin_dir = os.path.dirname(sys.executable)
+    assert out.read_text() == f"{bin_dir}{os.pathsep}/opt/homebrew/bin{os.pathsep}/usr/bin\n"

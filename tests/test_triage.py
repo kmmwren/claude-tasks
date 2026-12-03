@@ -63,11 +63,11 @@ def test_dry_run_counts_without_writing(tmp_path, synced):
 def test_apply_collapses_promotes_and_commits_once(tmp_path, synced):
     root = make_inbox(tmp_path, QUEUE)
     report = triage.run(_opts(root, apply=True))
-    assert (report.ready_after - report.ready_before, report.inbox_after) == (2, 3)
+    assert (report.ready_after - report.ready_before, report.inbox_after) == (3, 2)
     assert synced == [
         ["bare", "filed", "peer-a-0a0a0a0a", "peer-a-1b1b1b1b", "peer-a-batch", "thin"]
     ]
-    assert sorted(p.stem for p in (root / "inbox").glob("*.md")) == ["bare", "peer-a-batch", "raw"]
+    assert sorted(p.stem for p in (root / "inbox").glob("*.md")) == ["bare", "raw"]
 
 
 def test_a_promotion_refused_by_the_move_counts_as_changed_underfoot(tmp_path, synced, monkeypatch):
@@ -140,9 +140,9 @@ def test_apply_logs_a_verdict_for_every_inbox_brief_and_ready_only_for_those_mov
         "filed": "ready",
         "thin": "ready",
         "bare": "needs-info",
-        "peer-a-batch": "needs-info",
+        "peer-a-batch": "ready",
     }
-    assert report.classes == {"ready": 2, "needs-info": 2}
+    assert report.classes == {"ready": 3, "needs-info": 1}
     assert {v["id"] for v in report.verdicts} == set(classes)
 
 
@@ -226,8 +226,8 @@ def test_briefs_a_refusing_model_left_unanswered_get_no_verdict_and_are_counted(
     _refusing_model(monkeypatch)
     root = make_inbox(tmp_path, QUEUE)
     report = triage.run(_with_model(root, apply=True))
-    assert [v.brief_id for v in _log(root).verdicts()] == ["filed"]
-    assert report.unclassified == 3 and report.classes == {"ready": 1}
+    assert [v.brief_id for v in _log(root).verdicts()] == ["filed", "peer-a-batch"]
+    assert report.unclassified == 2 and report.classes == {"ready": 2}
     assert {p.stem for p in (root / "inbox").glob("*.md")} >= {"thin", "bare"}
 
 

@@ -2,10 +2,11 @@
 """
 triage_promote.py — move inbox briefs that pass the readiness gate to ready/.
 
-A brief is promoted only when goal, criteria and context are real (not stubs), it declares
-`blocked_by: []`, and its context cites a source that appears in the brief as it was filed and
-exists right now. Briefs missing fields or a declaration are enriched first; a fill that fails
-the gate, or names a blocker, leaves the brief in the inbox untouched.
+A brief is promoted when goal, criteria and context are real (not stubs) and it declares
+`blocked_by: []`. A brief filled by a model must also cite, in its context, a source that appears
+in the brief as it was filed and exists right now, since that is what catches an invented source;
+a brief promoted as filed has no generated text to check. A fill that fails the gate, or names a
+blocker, leaves the brief in the inbox untouched.
 
 Stdlib only.
 """
@@ -63,24 +64,22 @@ class Gate:
             "Context", f"{brief.context}\n\nSources cited in this brief: {listing}"
         )
 
-    def passes(self, candidate: InboxBrief, original: InboxBrief) -> bool:
-        return (
-            not candidate.missing
-            and depends_on_nothing(candidate)
-            and grounded(candidate.context, original.text, self.exists)
-        )
+    @staticmethod
+    def complete(candidate: InboxBrief) -> bool:
+        return not candidate.missing and depends_on_nothing(candidate)
 
-    def _promotion(
-        self, original: InboxBrief, candidate: InboxBrief, reason: str
-    ) -> Promotion | None:
-        return Promotion(original, candidate, reason) if self.passes(candidate, original) else None
+    def passes(self, candidate: InboxBrief, original: InboxBrief) -> bool:
+        """The gate for a model's fill: complete, and grounded in a live source the filed brief cited."""
+        return self.complete(candidate) and grounded(candidate.context, original.text, self.exists)
 
     def as_filed(self, brief: InboxBrief) -> Promotion | None:
-        return self._promotion(brief, self.with_cited_context(brief), "ready as filed")
+        candidate = self.with_cited_context(brief)
+        return Promotion(brief, candidate, "ready as filed") if self.complete(candidate) else None
 
     def enriched(self, brief: InboxBrief, fill: Fill) -> Promotion | None:
         candidate = apply_fill(self.with_cited_context(brief), fill)
-        return self._promotion(brief, candidate, "missing fields filled from the brief")
+        reason = "missing fields filled from the brief"
+        return Promotion(brief, candidate, reason) if self.passes(candidate, brief) else None
 
     def needs_fill(self, brief: InboxBrief) -> bool:
         """Missing fields or no dependency declaration, but cites a live source a fill could ground its context in."""
