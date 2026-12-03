@@ -880,3 +880,18 @@ def test_an_expedite_brief_in_a_later_milestone_still_leads(tmp_path):
     (root / "project.toml").write_text(MILESTONES_TOML)
     ranked = prioritise.rank(root, today=TODAY, scorer=prioritise.Scorer.WSJF)
     assert [b["id"] for b in ranked] == ["urgent", "e2e"]
+
+
+def test_rank_scores_a_brief_that_lands_after_the_context_load(tmp_path, monkeypatch):
+    """A router can file a brief between the scoring scan and the ready/ walk; it ranks instead of crashing."""
+    root = _queue(tmp_path, [("ready", "early.md", _brief("early", importance="2"))])
+    load = prioritise._RankContext.load
+
+    def load_then_route(*args, **kwargs):
+        ctx = load(*args, **kwargs)
+        (root / "ready" / "late.md").write_text(_brief("late", importance="1"))
+        return ctx
+
+    monkeypatch.setattr(prioritise._RankContext, "load", load_then_route)
+    ranked = prioritise.rank(root, today=TODAY)
+    assert [b["id"] for b in ranked] == ["late", "early"]

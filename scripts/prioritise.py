@@ -530,16 +530,24 @@ class _RankContext:
             return 0
         return self.milestones.get((brief.get("milestone", "") or "").strip(), len(self.milestones))
 
-    def wsjf(self, bid: str) -> tuple[Factors, float]:
+    def wsjf(self, brief: dict[str, Any]) -> tuple[Factors, float]:
         """The brief's own factors and its score after inheriting from its waiters."""
-        own = self.scored[bid]
+        bid = brief["id"]
+        own = self.scored.get(bid) or self._score_unseen(brief)
         return own, max(own.total, round(self.inherited(bid), 1))
+
+    def _score_unseen(self, brief: dict[str, Any]) -> Factors:
+        """A brief filed after the scoring scan (a router landing mid-pass) is scored from its own fields."""
+        leverage = int(self.depth(brief["id"]))
+        return factors(
+            brief, self.today, leverage=leverage, weights=self.weights, scope_kind=self.scope.name
+        )
 
 
 def _annotate(f: pathlib.Path, b: dict[str, Any], ctx: _RankContext) -> dict[str, Any]:
     bid = b["id"]
     blocked, pending = is_blocked(b, ctx.done_ids)
-    own, wsjf = ctx.wsjf(bid)
+    own, wsjf = ctx.wsjf(b)
     blocker = None if blocked else ctx.fleet.clearing(b)
     why: dict[str, Any] = {
         **own.why(),
