@@ -1497,3 +1497,83 @@ def test_a_done_move_survives_an_unrelated_brief_moved_away_mid_scan(
     assert (root / "done" / "rotate-the-api-key.md").exists()
     assert commits == ["brief(rotate-the-api-key): → done"]
     assert "next:" in capsys.readouterr().out
+
+
+# --------------------------------------------------------------------------- #
+# A brief written without a frontmatter block can still be moved
+# --------------------------------------------------------------------------- #
+BARE_ENRICHED = """# Land the config change
+
+## Goal
+
+Land the config change.
+
+## Context
+
+Written by hand, never given a frontmatter block.
+
+## Success criteria
+
+- [ ] The change is merged.
+"""
+
+BARE_CLOSING = {
+    "settle-with": ({"settle_with": "PR #12 merged"}, "evidence"),
+    "wont-do": ({"wont_do": "obsolete since the rewrite"}, "wont-do"),
+    "superseded-by": ({"superseded_by": ["carries-the-change"]}, "superseded"),
+}
+BARE_TARGETS = {
+    "ready": {"no_deps": True},
+    "in-progress": {"no_deps": True},
+    "blocked": BLOCK_ARGS,
+    "parked": PARK,
+}
+
+
+@pytest.fixture
+def bare(root):
+    (root / "inbox" / "hand-written.md").write_text(BARE_ENRICHED)
+    (root / "ready" / "carries-the-change.md").write_text(
+        _brief("ready", "carries-the-change", "Carries the change", enrichment=ENRICHMENT)
+        + "\n- [ ] The change is merged.\n"
+    )
+    return root
+
+
+def _moved(bare, target, **kwargs):
+    newp = transition.move_brief("hand-written", target, bare, today="2026-06-02", **kwargs)
+    assert not (bare / "inbox" / "hand-written.md").exists()
+    return newp, transition.fm(newp.read_text())
+
+
+@pytest.mark.parametrize("target", list(BARE_TARGETS))
+def test_move_gives_a_bare_brief_a_frontmatter_block_for_every_open_target(bare, target):
+    newp, front = _moved(bare, target, **BARE_TARGETS[target])
+    assert newp == bare / target / "hand-written.md"
+    assert (front["id"], front["status"], front["created"], front["updated"]) == (
+        "hand-written",
+        target,
+        "2026-06-02",
+        "2026-06-02",
+    )
+    assert newp.read_text().count("## Goal") == 1
+
+
+@pytest.mark.parametrize("basis", list(BARE_CLOSING))
+def test_move_closes_a_bare_brief_on_each_closing_basis(bare, basis):
+    kwargs, reason = BARE_CLOSING[basis]
+    newp, front = _moved(bare, "done", **kwargs)
+    assert (front["status"], front["closed_reason"]) == ("done", reason)
+    assert "- [ ]" not in newp.read_text()
+
+
+def test_move_parks_a_bare_brief_recording_why_and_when(bare):
+    _, front = _moved(bare, "parked", **PARK)
+    assert (front["parked_reason"], front["revisit"]) == ("waiting on legal", "2026-12-15")
+
+
+def test_move_still_refuses_a_bare_brief_that_lacks_context(root):
+    (root / "inbox" / "hand-written.md").write_text("# Notes\n\n## Goal\n\nDo it.\n")
+    with pytest.raises(ValueError, match="cannot move to ready without criteria, context"):
+        transition.move_brief("hand-written", "ready", root, no_deps=True)
+    assert (root / "inbox" / "hand-written.md").read_text().startswith("# Notes")

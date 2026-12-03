@@ -124,15 +124,15 @@ def test_an_existing_frontmatter_block_is_not_given_created_or_id_lines(root):
     assert "created" not in _front(root, "in-progress", "doing")
 
 
-def test_move_refuses_a_brief_without_frontmatter_and_writes_nothing(root):
+def test_move_gives_a_brief_without_frontmatter_a_block_instead_of_refusing(root):
     _bare(root, "ready", "backfilled")
-    with pytest.raises(SystemExit) as exit_info:
-        transition.main(
-            ["move", "backfilled", "in-progress", "--root", str(root), "--no-sync", "--no-deps"]
-        )
-    assert exit_info.value.code != 0
-    assert (root / "ready" / "backfilled.md").read_text() == BARE
-    assert not (root / "in-progress" / "backfilled.md").exists()
+    transition.main(
+        ["move", "backfilled", "in-progress", "--root", str(root), "--no-sync", "--no-deps"]
+    )
+    assert not (root / "ready" / "backfilled.md").exists()
+    front = _front(root, "in-progress", "backfilled")
+    assert (front["id"], front["status"]) == ("backfilled", "in-progress")
+    assert "# Backfilled brief" in (root / "in-progress" / "backfilled.md").read_text()
 
 
 def test_declare_finds_a_brief_by_its_frontmatter_id(root):

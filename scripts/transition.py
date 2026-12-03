@@ -603,7 +603,8 @@ def move_brief(
             raise ValueError(f"no brief with id {brief_id!r} (claimed by another actor)")
         if only_if is not None and not only_if():
             raise ValueError(f"{brief_id!r} changed while waiting for the lock; not moved")
-        text = path.read_text()
+        # A brief written without frontmatter gets the minimal block first, so every field below has a home.
+        text = ensure_frontmatter(path.read_text(), path.stem, path.parent.name, today)
         # Checked under the lock on the text about to be moved, so a caller that ignored a failed
         # tick step still cannot land an open brief in done/.
         closing: dict[str, str] = {}
