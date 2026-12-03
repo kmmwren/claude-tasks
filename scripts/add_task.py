@@ -44,6 +44,7 @@ import sys
 
 from _concurrency import atomic_write, require_lock, reserve_name
 from _paths import COMMENT_START, TASK_DIRS, require_queue, resolve_root
+from config import require_live
 from deps import (
     CONFIRMED_KEY,
     PROBE_KEY,
@@ -369,7 +370,7 @@ def main(argv: list[str] | None = None) -> None:
                 f"a {status} brief needs {', '.join(missing)}; a brief must not carry placeholder stubs "
                 "(file it with --status inbox instead)"
             )
-    root = require_queue(a.root if a.root else resolve_root())
+    root = require_live(require_queue(a.root if a.root else resolve_root()))
     unknown = a.deps.unknown_ids(root)
     if unknown:
         ap.error(f"unknown blocker id(s) {unknown}; use a brief id or external:<reason>")

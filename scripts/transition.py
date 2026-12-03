@@ -43,6 +43,7 @@ from typing import Any
 
 from _concurrency import atomic_write, repo_lock
 from _paths import known_roots, resolve_root, warn
+from config import require_live
 from deps import (
     CONFIRMED_KEY,
     DECLARED_FIELD,
@@ -617,6 +618,8 @@ def main(argv: list[str] | None = None) -> None:
 
     a = ap.parse_args(argv)
     root = pathlib.Path(a.root) if a.root else resolve_root()
+    if a.cmd != "resolve":
+        require_live(root)
     if a.cmd == "declare":
         from declaration import (
             run_declare,

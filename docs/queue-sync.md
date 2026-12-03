@@ -41,7 +41,7 @@ flowchart TD
 
 A project queue such as `<repo>/projects/x/.tasks` has no repo of its own, so its writes are never committed to the host checkout. `sync_commit` returns `hosted` and `host_land.land_host_queue` ships the queue instead:
 
-1. It takes the queue lock and lists the queue's pending paths with `git status --porcelain` in the host.
+1. It takes the queue lock and lists the queue's pending paths with `git status --porcelain` in the host, keeping only the briefs and paths the write names (a brief's old location counts, so a move ships whole); the sweep names everything. Other pending files stay on disk.
 2. It fetches the host's default branch and adds a temporary detached worktree cut from `origin/<default>`.
 3. It copies the pending files in, removes the ones deleted on disk, and records them as one commit using the write's usual message.
 4. It pushes the commit to `origin/<default>`. A push that fails while the tip has moved lost a race: the commit is rebased onto the new tip (log-only conflicts in a brief resolve as in `git_sync`) and pushed again, up to three pushes.
