@@ -30,7 +30,7 @@ ASKER = "inbox-triage"
 ANSWERED = (
     "answered"  # the store's outcome for a reply from her, as against an expiry on the default
 )
-DROP_ANSWER = re.compile(r"\W*drop\b", re.IGNORECASE)
+DROP_ANSWER = re.compile(r"\W*(?:decided\W*)?drop\b", re.IGNORECASE)
 
 Poster = Callable[[InboxBrief, str], str | None]
 """Posts a brief's question and returns the blocker naming it, or None when it went nowhere."""

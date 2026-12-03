@@ -95,7 +95,8 @@ def drop_move(brief: InboxBrief, root: pathlib.Path) -> Move | None:
     """The close for a brief one of whose questions she answered "drop", if it is still hers to close."""
     if not eligible(brief):
         return None
-    for blocker in question_blockers(brief):
+    asked = dict.fromkeys((*question_blockers(brief), *REPLIED.findall(brief.notes)))
+    for blocker in asked:
         if Asked.read(root, blocker).drops:
             return Move(
                 brief.id, brief.title, "inbox", Reason.DROPPED, f"{blocker}: she answered drop"

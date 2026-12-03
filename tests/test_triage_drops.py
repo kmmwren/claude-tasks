@@ -283,6 +283,8 @@ def test_a_missing_reason_is_said_so(tmp_path):
         ("drop", "answered", True),
         ("Drop it", "answered", True),
         ("  drop, raw capture", "answered", True),
+        ("DECIDED: drop. Artifacts are off", "answered", True),
+        ("DECIDED: keep, drop later", "answered", False),
         ("keep", "answered", False),
         ("don't drop", "answered", False),
         ("dropping", "answered", False),
@@ -308,3 +310,16 @@ def test_drop_move_names_the_answered_question(tmp_path):
     assert move is not None and move.detail == "q-x: she answered drop"
     assert (move.reason, move.source, move.wont_do) == (Reason.DROPPED, "inbox", move.detail)
     assert drop_move(_brief(tmp_path), tmp_path) is None
+
+
+def test_a_drop_answer_already_folded_into_the_notes_still_closes_the_brief(tmp_path):
+    Store(tmp_path).file("q-5ea4c4", "done", "answered", "DECIDED: drop. Out of scope")
+    folded = "- Answered 2026-12-03 (q-5ea4c4): DECIDED: drop. Out of scope"
+    move = drop_move(_brief(tmp_path).with_note(folded), tmp_path)
+    assert move is not None and move.detail == "q-5ea4c4: she answered drop"
+
+
+def test_a_search_question_answered_decided_drop_closes_the_brief(tmp_path):
+    root, store = _asked_and_answered(tmp_path, "DECIDED: drop. Out of scope")
+    report = triage.run(_opts(root, store, today=LATER))
+    assert not (root / "inbox" / "junk.md").exists() and report.closed == {"wont-do": 1}
