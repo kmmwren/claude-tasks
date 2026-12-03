@@ -509,3 +509,18 @@ def test_backstop_returns_a_question_the_store_did_not_close(tmp_path, outcome, 
     [reverted] = DoneBackstop(repo, today="2026-12-03").run()
 
     assert reverted.refusal.log == "no success criteria and no closing basis"
+
+
+def test_move_brief_files_a_question_the_store_closed_into_done(queue):
+    (queue / "blocked" / "q-abc.md").write_text(question("answered", "2026-12-03T22:11:19Z"))
+
+    transition.move_brief("q-abc", "done", queue)
+
+    assert (queue / "done" / "q-abc.md").exists() and not (queue / "blocked" / "q-abc.md").exists()
+
+
+def test_move_brief_refuses_a_question_the_store_left_open(queue):
+    (queue / "blocked" / "q-abc.md").write_text(question("open", ""))
+
+    with pytest.raises(NoClosingBasisError):
+        transition.move_brief("q-abc", "done", queue)

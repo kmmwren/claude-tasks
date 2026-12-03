@@ -90,6 +90,7 @@ from exit_basis import (
     LEAVING_DONE,
     LEAVING_PARKED,
     PARKED_REASON,
+    is_closed_question,
     require_parking,
 )
 from facts import lacks_evidence
@@ -444,7 +445,13 @@ def _closed_text(
     open_lines = unticked_criteria(text)
     if open_lines:
         raise UntickedCriteriaError(brief_id, open_lines)
-    if not (settle_with or superseded_by or wont_do or criteria_count(text)):
+    if not (
+        settle_with
+        or superseded_by
+        or wont_do
+        or criteria_count(text)
+        or is_closed_question(fm(text))
+    ):
         raise NoClosingBasisError(brief_id)
     return text
 
