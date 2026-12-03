@@ -40,3 +40,16 @@ def test_with_section_replaces_the_body_and_marks_it_generated(tmp_path):
 def test_with_section_appends_a_missing_section(tmp_path):
     b = _brief(tmp_path).with_section("Constraints", "None.")
     assert b.text.endswith("## Constraints\n\nNone.\n")
+
+
+def test_load_inbox_lists_the_oldest_first_whatever_the_id_and_an_undated_brief_first(tmp_path):
+    root = make_inbox(
+        tmp_path,
+        {
+            "a-new": inbox_text("a-new", extra="created: 2026-11-30\n"),
+            "z-old": inbox_text("z-old", extra="created: 2026-06-03\n"),
+            "m-undated": inbox_text("m-undated"),
+            "b-mid": inbox_text("b-mid", extra="created: 2026-09-01\n"),
+        },
+    )
+    assert [b.id for b in load_inbox(root)] == ["m-undated", "z-old", "b-mid", "a-new"]

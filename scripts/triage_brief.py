@@ -108,5 +108,11 @@ def load_folder(root: pathlib.Path, folder: str) -> list[InboxBrief]:
     return [b for b in briefs if b.structured]
 
 
+def _oldest_first(brief: InboxBrief) -> tuple[str, str]:
+    """Sort key: `created:` (ISO dates sort as text; none sorts first, its age being unknown), then file name."""
+    return brief.fields.get("created", ""), brief.path.name
+
+
 def load_inbox(root: pathlib.Path) -> list[InboxBrief]:
-    return load_folder(root, "inbox")
+    """Every structured inbox brief, oldest first, so a `--limit` or an out-of-capacity cut falls on the newest."""
+    return sorted(load_folder(root, "inbox"), key=_oldest_first)

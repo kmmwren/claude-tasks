@@ -195,3 +195,14 @@ def test_a_brief_moved_while_waiting_for_the_lock_is_refused_not_resurrected(roo
     with pytest.raises(ValueError, match="no brief with id 'doing' .moved by another actor."):
         declaration.declare_brief("doing", [], root, today="2026-11-23")
     assert not (root / "in-progress" / "doing.md").exists()
+
+
+def test_declare_stamps_updated_unless_asked_to_keep_it(root):
+    path = root / "ready" / "open.md"
+    path.write_text(path.read_text().replace("type: todo\n", "type: todo\nupdated: 2026-06-03\n", 1))
+
+    declaration.declare_brief("open", [], root, today="2026-11-23", touch=False)
+    assert fm(path.read_text())["updated"] == "2026-06-03"
+
+    declaration.declare_brief("open", [], root, today="2026-11-23")
+    assert fm(path.read_text())["updated"] == "2026-11-23"

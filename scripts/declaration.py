@@ -46,8 +46,12 @@ def declare_brief(
     root: pathlib.Path,
     log: str | None = None,
     today: str | None = None,
+    touch: bool = True,
 ) -> pathlib.Path:
-    """Write the brief's `blocked_by` under the queue lock and log it; the brief stays in its folder."""
+    """Write the brief's `blocked_by` under the queue lock and log it; the brief stays in its folder.
+
+    `touch=False` keeps `updated:` as it was, for a declaration nobody worked on the brief to make.
+    """
     path = find_brief(brief_id, root)
     if path is None:
         raise ValueError(f"no brief with id {brief_id!r}")
@@ -64,7 +68,9 @@ def declare_brief(
             raise ValueError(f"no brief with id {brief_id!r} (moved by another actor)")
         status = path.parent.name
         text = ensure_frontmatter(path.read_text(), path.stem, status, today)
-        text = _update_frontmatter(text, status, today, blocked_by=blocked_by, declared=True)
+        text = _update_frontmatter(
+            text, status, today, blocked_by=blocked_by, declared=True, touch=touch
+        )
         atomic_write(path, _append_log(text, today, message))
     return path
 

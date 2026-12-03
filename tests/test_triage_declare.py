@@ -30,3 +30,14 @@ def test_a_declaration_that_cannot_take_the_queue_lock_is_reported_and_left_undo
         "inbox-triage: b: not declared: timed out waiting for the queue lock; 'b' was NOT declared\n"
     )
     assert declare_empty(root, apply=False, today=TODAY).declared == ("b",)
+
+
+def test_declaring_keeps_updated_so_the_stale_alert_counts_from_the_owners_last_touch(tmp_path):
+    root = make_inbox(tmp_path, {"b": inbox_text("b", extra="updated: 2026-06-03\n")})
+
+    declare_empty(root, apply=True, today=TODAY)
+
+    text = (root / "inbox" / "b.md").read_text()
+    assert "updated: 2026-06-03\n" in text
+    assert f"{TODAY}: declared blocked_by: [] by inbox-triage" in text
+    assert "blocked_by: []" in text

@@ -6,7 +6,8 @@ An inbox brief with no dependency declaration cannot be promoted, and most of th
 nothing. The prose-dependency check that flags a ready brief for waiting on a PR, brief or
 person decides here too: a brief it finds no wait phrase in is declared through the same
 `declare_brief` as `transition.py declare`; one it does find a phrase in is left for the fill
-to name its blocker. Nothing is moved.
+to name its blocker. Nothing is moved, and `updated:` is kept: the stale-brief alert counts days
+since the owner last touched a brief, and a declaration made here is not that.
 
 Stdlib only.
 """
@@ -37,7 +38,7 @@ def prose_wait(brief: InboxBrief, known: set[str]) -> str | None:
 
 def _declare(brief_id: str, root: pathlib.Path, today: str) -> bool:
     try:
-        declare_brief(brief_id, [], root, log=LOG, today=today)
+        declare_brief(brief_id, [], root, log=LOG, today=today, touch=False)
     except (ValueError, RuntimeError) as e:
         print(f"inbox-triage: {brief_id}: not declared: {e}", file=sys.stderr)
         return False

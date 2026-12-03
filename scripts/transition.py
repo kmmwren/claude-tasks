@@ -237,8 +237,12 @@ def _update_frontmatter(
     assignee: str | None = None,
     blocked_by: list[str] | None = None,
     declared: bool = False,
+    touch: bool = True,
 ) -> str:
     """Set `status:`/`updated:` (plus `assignee:` and `blocked_by:` when given) in the block.
+
+    `touch=False` leaves `updated:` alone, so a script's bookkeeping is not mistaken for the owner
+    working on the brief.
 
     `declared` stamps `deps_declared: <today>`: the waits were judged, not backfilled.
 
@@ -252,7 +256,8 @@ def _update_frontmatter(
         raise ValueError("the brief has no frontmatter block, so nothing can be written to it")
     block = m.group(2)
     block = re.sub(r"(?m)^status:.*$", f"status: {new_status}", block, count=1)
-    block = re.sub(r"(?m)^updated:.*$", f"updated: {today}", block, count=1)
+    if touch:
+        block = re.sub(r"(?m)^updated:.*$", f"updated: {today}", block, count=1)
     if assignee is not None:
         block = set_field(block, "assignee", assignee)
     if blocked_by is not None:
