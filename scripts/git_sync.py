@@ -29,7 +29,7 @@ from _concurrency import NETWORK_TIMEOUT, Deadline, HeldLock, repo_lock  # noqa:
 from _credentials import carries_credential  # noqa: E402
 from _default_branch import default_branch  # noqa: E402
 from _log_conflict import Rebase  # noqa: E402
-from _paths import is_brief, resolve_root  # noqa: E402
+from _paths import is_brief, resolve_root, warn  # noqa: E402
 from _push_state import PushState  # noqa: E402
 from _tree_state import TreeState  # noqa: E402
 from done_guard import DoneBackstop, scope_of  # noqa: E402
@@ -594,6 +594,11 @@ class Scan:
         return Scan.take(root, paths)
 
 
+def _live_paths(root: pathlib.Path, paths: Sequence[str]) -> list[str]:
+    """The named paths that are on disk or tracked; `git add` fails the whole call on any other."""
+    return [p for p in paths if (root / p).exists() or _tracked(root, "--", p)]
+
+
 def _commit(message: str, root: pathlib.Path, ids: Sequence[str], paths: Sequence[str]) -> bool:
     """Scan, then stage and commit what the caller names under the queue lock; False if the lock timed out.
 
@@ -643,8 +648,8 @@ def _commit_locked(
     DoneBackstop(root).run(scope_of(ids, paths))
     refused = [f":(exclude){p}" for p in (*scan.shadows, *leaks)]
     _stage_named_briefs(root, ids, refused)
-    if paths:
-        _git(root, "add", "--all", "--", *paths, *refused)
+    if live := _live_paths(root, paths):
+        _git(root, "add", "--all", "--", *live, *refused)
     # Tolerate "nothing to commit": a concurrent holder may have already swept us in.
     _git(root, "commit", "-q", "-m", message, capture_output=True, text=True)
 
@@ -704,6 +709,12 @@ def sync_commit(
     if result is SyncResult.COMMITTED and PushState(root).is_dirty():
         request_push(root)
     return result
+
+
+def warn_if_deferred(result: SyncResult, caller: str) -> None:
+    """Say so when a sync recorded nothing, so a caller's silent no-op is not mistaken for a commit."""
+    if result is SyncResult.DEFERRED:
+        warn(f"{caller}: nothing was committed; the changes are on disk, re-run to commit them")
 
 
 def sync_commit_and_push(

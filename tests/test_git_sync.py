@@ -1640,3 +1640,23 @@ def test_a_deferred_commit_is_not_pushed_and_reports_false(tmp_path, monkeypatch
     monkeypatch.setattr(git_sync, "push_now", lambda _root: pytest.fail("a deferred commit pushed"))
 
     assert git_sync.sync_commit_and_push("brief(x): captured", root=repo, ids=["x"]) is False
+
+
+def test_a_named_path_that_is_neither_on_disk_nor_tracked_does_not_sink_the_commit(tmp_path):
+    repo = make_repo(tmp_path)
+    (repo / "inbox" / "real.md").write_text("new")
+
+    git_sync.sync_commit("test: ghost", root=repo, paths=["inbox/ghost.md", "inbox/real.md"])
+
+    assert "inbox/real.md" in committed_files(repo)
+    assert git(repo, "status", "--porcelain").stdout.strip() == ""
+
+
+def test_a_named_path_deleted_after_being_tracked_is_still_committed_as_a_deletion(tmp_path):
+    repo = make_repo(tmp_path)
+    _seed_brief(repo, "ready", "gone")
+    (repo / "ready" / "gone.md").unlink()
+
+    git_sync.sync_commit("test: delete", root=repo, paths=["ready/gone.md"])
+
+    assert "ready/gone.md" not in committed_files(repo)
