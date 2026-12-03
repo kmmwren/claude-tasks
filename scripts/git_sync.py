@@ -676,7 +676,9 @@ def _commit_named(
     mine = _staged(root, *named) if named else []
     foreign = [p for p in _staged(root) if p not in mine]
     if foreign:  # a count, not names: they are another writer's files
-        print(f"  (not committed: {len(foreign)} staged path(s) this write did not name; left staged.)")
+        print(
+            f"  (not committed: {len(foreign)} staged path(s) this write did not name; left staged.)"
+        )
         if not mine:
             return
     only = ["--", *(f":(literal){p}" for p in mine)] if foreign else []
@@ -707,7 +709,9 @@ def _commit_for_push(
     covers write and commit; taking it again would wait on itself.
     """
     if not owns_repo(root):
-        landed = land_host_queue(root, message, lock_held=lock_held, scope=Scope.of_write(ids, paths))
+        landed = land_host_queue(
+            root, message, lock_held=lock_held, scope=Scope.of_write(ids, paths)
+        )
         return SyncResult.HOSTED if landed else SyncResult.DEFERRED
     state = PushState(root)
     with state.writing():
