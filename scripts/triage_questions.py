@@ -14,11 +14,12 @@ import enum
 import functools
 import importlib.util
 import pathlib
+import re
 import sys
 from collections.abc import Callable
 from types import ModuleType
 
-from deps import parse_list
+from deps import fm, parse_list
 from readiness import section
 from triage_brief import InboxBrief
 
@@ -26,6 +27,10 @@ STORE_SCRIPT = pathlib.Path.home() / ".claude" / "tools" / "ledger-viewer" / "qu
 QUESTION_PREFIX = "q-"
 BLOCKERS = "blockers"
 ASKER = "inbox-triage"
+ANSWERED = (
+    "answered"  # the store's outcome for a reply from her, as against an expiry on the default
+)
+DROP_ANSWER = re.compile(r"\W*drop\b", re.IGNORECASE)
 
 Poster = Callable[[InboxBrief, str], str | None]
 """Posts a brief's question and returns the blocker naming it, or None when it went nowhere."""
@@ -92,14 +97,26 @@ class Asked:
     blocker: str
     state: State
     answer: str = ""
+    outcome: str = ""
 
     @classmethod
     def read(cls, root: pathlib.Path, blocker: str) -> "Asked":
         for state in (State.CLOSED, State.OPEN):
             path = root / state.value / f"{blocker}.md"
             if path.exists():
-                return cls(blocker, state, " ".join(section(path.read_text(), "Answer").split()))
+                text = path.read_text()
+                answer = " ".join(section(text, "Answer").split())
+                return cls(blocker, state, answer, fm(text).get("outcome", ""))
         return cls(blocker, State.GONE)
+
+    @property
+    def drops(self) -> bool:
+        """She answered "drop"; a question that expired on its default is not her answer."""
+        return (
+            self.state is State.CLOSED
+            and self.outcome == ANSWERED
+            and bool(DROP_ANSWER.match(self.answer))
+        )
 
     @property
     def settled(self) -> bool:
@@ -111,4 +128,5 @@ class Asked:
             return (
                 f"- {self.blocker} disappeared unanswered {today}; asked again if still unsettled."
             )
-        return f"- Answered {today} ({self.blocker}): {self.answer or '_no answer recorded_'}"
+        verb = "Answered" if self.outcome in (ANSWERED, "") else "Expired unanswered, default taken"
+        return f"- {verb} {today} ({self.blocker}): {self.answer or '_no answer recorded_'}"

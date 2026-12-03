@@ -69,6 +69,7 @@ from triage_close import (
 )
 from triage_collapse import Collapse, apply_collapse, plan_collapses
 from triage_declare import declare_empty
+from triage_drops import DropAsk, drop_move, drops_plan, plan_drops
 from triage_enrich import Fill, PredictFn, claude_predict, claude_search
 from triage_evidence import PrStates, cited_pulls
 from triage_promote import (
@@ -105,6 +106,7 @@ class Report:
     questions_asked: int = 0
     questions_posted: int = 0
     answers_folded: int = 0
+    drop_questions: list[DropAsk] = dataclasses.field(default_factory=list)
     search_unsettled: int = 0
     changed_underfoot: int = 0
     duplicates: int = 0
@@ -227,12 +229,19 @@ def _record_unsettled(unsettled: Sequence[Unsettled], opts: Options, report: Rep
     return sorted(written)
 
 
-def _fold_answers(opts: Options, report: Report) -> list[str]:
-    """Bring each settled question's answer into the brief waiting on it, so the search takes it up."""
-    folds = [(b, f) for b in load_inbox(opts.root) if (f := answered(b, opts.root, opts.today))]
+def _fold_answers(opts: Options, report: Report) -> tuple[list[str], list[Move]]:
+    """Bring each settled question's answer into the brief waiting on it, so the search takes it up.
+
+    A brief she answered "drop" is not folded: it is returned as a move to close instead.
+    """
+    inbox = load_inbox(opts.root)
+    drops = {m.brief_id: m for b in inbox if (m := drop_move(b, opts.root))}
+    folds = [
+        (b, f) for b in inbox if b.id not in drops and (f := answered(b, opts.root, opts.today))
+    ]
     written = [b.id for b, f in folds if opts.apply and rewrite(b, f, opts.root)]
     report.answers_folded = len(written) if opts.apply else len(folds)
-    return written
+    return written, list(drops.values())
 
 
 def _promote_all(promotions: Sequence[Promotion], opts: Options, report: Report) -> list[Promotion]:
@@ -322,6 +331,24 @@ class Standing:
     written: list[str]
     routable: list[InboxBrief]
     ready_repeats: Mapping[str, str]
+
+
+def _ask_drops(opts: Options, report: Report, standing: Standing) -> tuple[list[str], set[str]]:
+    """Ask Katherine about each model-suggested drop; returns the briefs written and those needing no alert.
+
+    A drop the store did not take is left out of both, so it falls back to a session alert.
+    """
+    fresh = {b.id: b for b in load_inbox(opts.root)}
+    plan = plan_drops(standing.verdicts, fresh)
+    sent = [a.posted(fresh[a.brief_id], opts.ask) for a in plan.asks] if opts.apply else plan.asks
+    kept = [
+        a
+        for a in sent
+        if not opts.apply or (a.blocker and a.recorded(fresh[a.brief_id], opts.root, opts.today))
+    ]
+    report.drop_questions = kept
+    written = [a.brief_id for a in kept] if opts.apply else []
+    return written, {*plan.settled, *(a.brief_id for a in kept)}
 
 
 def _declare(opts: Options, report: Report) -> list[str]:
@@ -425,16 +452,18 @@ def _alert_and_commit(
     touched: list[str],
     applied: Applied,
     standing: Standing,
+    no_alert: Collection[str],
 ) -> None:
     today = datetime.date.fromisoformat(opts.today)
-    flagged = verdict_alerts(standing.verdicts, standing.inbox, opts.rules, today)
+    alertable = [v for v in standing.verdicts if v.brief_id not in no_alert]
+    flagged = verdict_alerts(alertable, standing.inbox, opts.rules, today)
     flagged += refusal_alerts(applied.refused)
     alerted = _alert(opts, report, flagged)
     report.committed = (bool(touched) or alerted) and (
         sync_commit(
             f"triage: collapse {report.collapsed_children} into {report.collapsed_groups}, "
             f"promote {report.promoted_as_filed + report.promoted_enriched + report.promoted_searched} "
-            f"inbox briefs to ready, ask {report.questions_asked}, fold {report.answers_folded}, "
+            f"inbox briefs to ready, ask {report.questions_asked + len(report.drop_questions)}, fold {report.answers_folded}, "
             f"close {len(applied.landed)}, alert {len(report.alerts) if alerted else 0}",
             opts.root,
             ids=sorted(set(touched)),
@@ -450,10 +479,13 @@ def run(opts: Options) -> Report:
     report.corrections_logged = len(reconcile(opts.root, log)) if opts.apply else 0
     touched, retired = _collapse(opts, report)
     touched += _declare(opts, report)
-    touched += _fold_answers(opts, report)
-    finished = _evidence(opts, retired)
+    folded, dropped = _fold_answers(opts, report)
+    touched += folded
+    finished = [*dropped, *_evidence(opts, {*retired, *(m.brief_id for m in dropped)})]
     standing = _classify_and_promote(opts, report, log, retired, finished)
     touched += standing.written
+    asked, no_alert = _ask_drops(opts, report, standing)
+    touched += asked
     dupe_moves = verdict_moves(standing.verdicts, standing.inbox, standing.dupes)
     unchecked = load_unchecked(opts.root)
     ready_moves = repeat_moves(unchecked, standing.ready_repeats, {m.brief_id for m in finished})
@@ -462,7 +494,7 @@ def run(opts: Options) -> Report:
     touched += applied.touched
     touched += _check_ready(opts, report, planned)
     routing = _route(opts, report, standing)
-    _alert_and_commit(opts, report, touched, applied, standing)
+    _alert_and_commit(opts, report, touched, applied, standing, no_alert)
     _apply_routes(opts, report, routing)
     report.inbox_after, report.ready_after = _count(opts.root, "inbox"), _count(opts.root, "ready")
     if opts.apply:
@@ -580,6 +612,7 @@ def main(argv: list[str] | None = None) -> None:
     _tally(report)
     if args.dry_run:
         print(plan_text(report.moves, report.closes_deferred, opts.rules.max_moves))
+        print(drops_plan(report.drop_questions))
         print(alerts_plan(report.alerts, report.alerts_held))
         print(routes_plan(report.routes))
     else:

@@ -400,8 +400,9 @@ def test_a_dry_run_lists_the_alerts_but_sends_and_records_nothing(tmp_path, comm
     root, classify = _judged_queue(tmp_path)
     bell = Bell()
     report = triage.run(_judged_opts(root, classify, bell, apply=False))
-    assert len(report.alerts) == 2 and bell.texts == [] and not report.alerts_delivered
-    assert not (root / ".triage-alerts.json").exists()
+    assert [a.brief_id for a in report.alerts] == ["stale"] and bell.texts == []
+    assert [a.brief_id for a in report.drop_questions] == ["junk"]
+    assert not report.alerts_delivered and not (root / ".triage-alerts.json").exists()
 
 
 def test_an_unconfigured_notifier_warns_on_stderr_and_loses_nothing(tmp_path, committed, capsys):
@@ -462,7 +463,8 @@ def test_main_dry_run_also_prints_the_alert_plan(tmp_path, capsys, offline, monk
     )
     triage.main(["promote", "--dry-run", "--llm", "--root", str(root)])
     out = capsys.readouterr().out
-    assert "1 alerts to raise (briefs stay where they are)" in out and "  junk: obsolete" in out
+    assert "1 drop questions to ask (briefs stay until she answers)" in out
+    assert "  junk: obsolete" in out and "0 alerts to raise" in out
     assert (root / "inbox" / "junk.md").exists()
 
 

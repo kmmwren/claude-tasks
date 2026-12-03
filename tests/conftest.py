@@ -57,6 +57,15 @@ def _no_ambient_hygiene(monkeypatch):
     monkeypatch.setattr(hygiene, "STEPS", ())
 
 
+@pytest.fixture(autouse=True)
+def _no_ambient_question_store(monkeypatch):
+    """The real question store is Katherine's; a test that wants a poster passes its own."""
+    import triage
+    from triage_questions import unposted
+
+    monkeypatch.setattr(triage, "store_poster", lambda: unposted)
+
+
 @pytest.fixture
 def vanish_on_first_read(monkeypatch):
     """Arm a path that another session moves out of its folder after it was listed but before it is read."""

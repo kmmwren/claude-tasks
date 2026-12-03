@@ -2,8 +2,9 @@
 """
 triage_close.py: close briefs on evidence or as duplicates by moving them to done/, never deleting.
 
-Judgement (a stale needs-info brief, a model-called drop) never moves anything: triage_alerts tells
-the owner. Every move is logged and `reopen` undoes it; the closed brief also records its origin.
+Judgement (a stale needs-info brief, a model-called drop) never moves anything: the owner is asked.
+A drop closes only on her own answer to that question. Every move is logged and `reopen` undoes
+it; the closed brief also records its origin.
 """
 
 import dataclasses
@@ -47,6 +48,7 @@ class Reason(enum.StrEnum):
 
     EVIDENCE = "evidence"
     DUPLICATE = "duplicate"
+    DROPPED = "wont-do"  # her answered drop; the basis drain.py already counts as no work done
 
 
 class LogEvent(enum.StrEnum):
@@ -54,6 +56,7 @@ class LogEvent(enum.StrEnum):
 
     EVIDENCE = Reason.EVIDENCE.value
     DUPLICATE = Reason.DUPLICATE.value
+    DROPPED = Reason.DROPPED.value
     REOPENED = "reopened"
 
 
@@ -69,7 +72,7 @@ class Move:
     @property
     def fields(self) -> dict[str, str]:
         """The frontmatter the move records, so the brief alone says why it left and where from."""
-        evidence = self.detail if self.reason is Reason.EVIDENCE else ""
+        evidence = self.detail if self.reason in (Reason.EVIDENCE, Reason.DROPPED) else ""
         values = {
             CLOSED_REASON: str(self.reason),
             CLOSED_EVIDENCE: evidence,
@@ -82,6 +85,11 @@ class Move:
     def settled_by(self) -> str | None:
         """The evidence that ticks the open criteria of a brief closed because it is finished."""
         return self.detail if self.reason is Reason.EVIDENCE else None
+
+    @property
+    def wont_do(self) -> str | None:
+        """The answer that ticks the open criteria of a brief closed because she said not to do it."""
+        return self.detail if self.reason is Reason.DROPPED else None
 
     @property
     def carried_by(self) -> list[str] | None:
@@ -295,7 +303,7 @@ def _closable(move: Move, root: pathlib.Path, states: PrStates) -> bool:
         return False
     brief = InboxBrief(path, path.read_text())
     return eligible(brief) and (
-        move.reason is Reason.DUPLICATE or bool(closing_evidence(brief, states))
+        move.reason is not Reason.EVIDENCE or bool(closing_evidence(brief, states))
     )
 
 
@@ -361,6 +369,7 @@ def _to_done(move: Move, root: pathlib.Path, today: str, states: PrStates) -> No
         only_if=functools.partial(_closable, move, root, states),
         settle_with=move.settled_by,
         superseded_by=move.carried_by,
+        wont_do=move.wont_do,
     )
 
 
