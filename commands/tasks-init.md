@@ -34,6 +34,10 @@ every brief outside `done/` moves to the same status folder in `fold_to`, a poin
 `moved_to: <new path>` stays behind, the lifecycle becomes `"folded"` and the binding file is
 deleted. Running it twice is safe, and it commits through `git_sync` when the queues are git repos.
 
+When the queue is inside a git repo, init also runs `scripts/queue_git_setup.py`, which installs the
+brief merge driver and the post-merge check. Git config and hooks are not part of a clone, so run
+`python3 "${CLAUDE_PLUGIN_ROOT}/scripts/queue_git_setup.py" <queue>` after cloning a queue repo.
+
 After it runs:
 
 1. Tell the user where the queue was created.

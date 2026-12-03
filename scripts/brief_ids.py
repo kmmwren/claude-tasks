@@ -17,7 +17,7 @@ import pathlib
 import subprocess
 import tarfile
 import tempfile
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 
 from _paths import CONFIG_FILE
 from deps import BRIEF_DIRS, Brief, load_queue
@@ -52,16 +52,38 @@ def _place(queue: pathlib.Path, top: pathlib.Path, brief: Brief) -> str:
     return "/".join(part for part in (rel, brief.status) if part and part != ".")
 
 
-def filed_twice(root: pathlib.Path, own: Iterable[Brief]) -> dict[str, list[str]]:
-    """Each id `root` files that is filed more than once in it or its host repo -> every place it sits."""
+def _places_of(
+    root: pathlib.Path, briefs_of: Callable[[pathlib.Path], Iterable[Brief]]
+) -> dict[str, list[str]]:
+    """Every id filed in `root` or its host repo's queues -> each place it sits, as `briefs_of` reads them."""
     host = HostQueue.of(root)
     top = host.top if host else root.resolve()
     places: dict[str, list[str]] = {}
     for queue in _host_queues(root):
-        for brief in load_queue(queue):
+        for brief in briefs_of(queue):
             places.setdefault(brief.id, []).append(_place(queue, top, brief))
+    return places
+
+
+def filed_twice(root: pathlib.Path, own: Iterable[Brief]) -> dict[str, list[str]]:
+    """Each id `root` files that is filed more than once in it or its host repo -> every place it sits."""
     mine = {b.id for b in own}
-    return {i: sorted(p) for i, p in places.items() if i in mine and len(p) > 1}
+    return {
+        i: sorted(p) for i, p in _places_of(root, load_queue).items() if i in mine and len(p) > 1
+    }
+
+
+def duplicated_since(
+    root: pathlib.Path, refs: Sequence[str], own: Iterable[Brief]
+) -> dict[str, list[str]]:
+    """The ids `filed_twice` reports that none of `refs` already filed twice: what a merge or rebase added."""
+    inherited = {
+        i
+        for ref in refs
+        for i, places in _places_of(root, lambda queue: _briefs_at(queue, ref)).items()
+        if len(places) > 1
+    }
+    return {i: p for i, p in filed_twice(root, own).items() if i not in inherited}
 
 
 @dataclasses.dataclass(frozen=True)

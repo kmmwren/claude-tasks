@@ -3,8 +3,9 @@ _log_conflict.py: finish a scratch-worktree rebase whose only conflicts are Exec
 
 `append_log.py` pushes a log line to origin while a local writer moves or logs the same brief, so
 the replayed commit and origin both edit the end of one file. `Rebase` resolves such a file as the
-union of both sides (`_log_merge`). A union built on an origin branch that has since moved is never
-published: the fast-forward-only push refuses it and the caller reports the divergence.
+union of both sides (`_brief_merge`, which merges log appends through `_log_merge`). A union built on an
+origin branch that has since moved is never published: the fast-forward-only push refuses it and the caller
+reports the divergence. A rebase that finishes but lost or duplicated a brief id is refused the same way.
 """
 
 import enum
@@ -13,7 +14,7 @@ import pathlib
 import subprocess
 from dataclasses import dataclass
 
-from _log_merge import merge_log_appends
+from _brief_merge import merge_briefs
 from _paths import is_brief
 
 
@@ -34,10 +35,13 @@ class Stage(enum.IntEnum):
 class RebaseResult:
     completed: bool
     conflict: tuple[str, ...] = ()
+    refused: str = ""  # the rebase finished but its result lost or duplicated brief ids
 
     @property
     def reason(self) -> str:
         """Why the rebase was abandoned, as a clause for a divergence report."""
+        if self.refused:
+            return self.refused
         if self.conflict:
             return f"rebase conflict in {', '.join(self.conflict)}"
         return "rebase failed without a conflicting file"
@@ -64,7 +68,11 @@ class Rebase:
         return cls(worktree, _run(worktree, "rev-parse", f"origin/{branch}").stdout.strip())
 
     def run(self) -> RebaseResult:
-        """Replay the local commits, resolving log-only conflicts; abort and say why otherwise."""
+        """Replay the local commits, resolving brief conflicts a merge can settle; abort and say why otherwise.
+
+        A rebase that finishes is refused when it lost or duplicated a brief id, so the caller never pushes it.
+        """
+        before = _run(self.worktree, "rev-parse", "HEAD").stdout.strip()
         step = _run(self.worktree, "rebase", self.onto)
         while step.returncode != 0:
             verdicts = {path: self.resolve(path) for path in self._conflicted()}
@@ -72,11 +80,20 @@ class Rebase:
                 _run(self.worktree, "rebase", "--abort")
                 return self._failure(verdicts)
             step = _run(self.worktree, "rebase", "--continue")
-        return RebaseResult(True)
+        return self._conserved(before)
+
+    def _conserved(self, before: str) -> RebaseResult:
+        """The finished rebase, or a refusal naming the brief ids it lost or duplicated."""
+        # the guard reads briefs through host_land, which imports this module
+        from _merge_guard import refusal
+
+        parents = {"local HEAD": before, "upstream": self.onto}
+        why = refusal(self.worktree, parents) if before else None
+        return RebaseResult(True) if why is None else RebaseResult(False, refused=why)
 
     def resolve(self, path: str) -> Verdict:
-        """Resolve a conflicted brief as the union of both sides' log appends, if that is safe."""
-        merged = self._merged_log(path) if is_brief(path) else None
+        """Resolve a conflicted brief by merging both sides, if that is safe."""
+        merged = self._merged_brief(path) if is_brief(path) else None
         if merged is None:
             return Verdict.CONFLICT
         (self.worktree / path).write_text(merged)
@@ -86,12 +103,13 @@ class Rebase:
             else Verdict.CONFLICT
         )
 
-    def _merged_log(self, path: str) -> str | None:
-        """The union of both sides' log appends, or None if a side changed anything else."""
+    def _merged_brief(self, path: str) -> str | None:
+        """Both sides merged key by key and as log appends, or None if they conflict."""
         base, upstream, replayed = (self._stage_text(stage, path) for stage in Stage)
         if base is None or upstream is None or replayed is None:
             return None
-        return merge_log_appends(base, upstream, replayed)
+        merged = merge_briefs(base, upstream, replayed)
+        return merged.text if merged.clean else None
 
     def _stage_text(self, stage: Stage, path: str) -> str | None:
         """A conflicted file as it stands at `stage`, or None when git has no such version."""

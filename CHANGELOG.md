@@ -8,6 +8,13 @@
   branch neither blocks the push nor moves.
 
 ### Added
+- **Briefs merge key by key, and a merge that would lose or double an id is refused.** `init_queue.py`
+  (via `queue_git_setup.py`, also runnable on a clone) wires a `claude-tasks-brief` git merge driver for
+  brief files: two branches editing different frontmatter keys keep both edits in one block, list keys
+  take the union less removals, scalars take the later `updated`, and `id` must agree. Every rebase the
+  queue runs itself (`git_sync`, `host_land`) now compares against the local tip and upstream and refuses
+  the push when a brief id would be lost or filed twice, naming the ids; a check that errors only warns.
+  `post-merge` and `post-rewrite` hooks print the same findings for a hand merge and never fail it.
 - **One id is one brief, checked.** `check_deps.py` reports `duplicate-brief-id` for an id filed in two
   state folders or in two queues of one host repo, and `--against REF` reports `lost-brief-id` for an id a
   merge parent or the pre-rebase tip filed that the queue no longer files (git can resolve a rename on one

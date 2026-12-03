@@ -31,6 +31,7 @@ from dataclasses import dataclass
 
 import _toml
 from _paths import CONFIG_FILE, TASK_DIRS, binding_path, is_queue, require_queue
+from queue_git_setup import install as install_git_wiring
 from requirements_register import REGISTER_FILE, stub
 
 QUEUE_TEMPLATE = """\
@@ -221,6 +222,8 @@ def main(argv: list[str] | None = None) -> None:
     )
     root = init_queue(a.root, name=a.name, force=a.force, session=session, prefix=a.prefix)
     print(f"Initialised task queue at {root}")
+    if not install_git_wiring(root):
+        print("Not in a git repository: after `git init`, run scripts/queue_git_setup.py on it.")
 
 
 if __name__ == "__main__":

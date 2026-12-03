@@ -51,3 +51,11 @@ A project queue such as `<repo>/projects/x/.tasks` has no repo of its own, so it
 Until step 6 runs, the host's index, HEAD and working files never change, and a failed advance leaves them as they were. Each commit is built from `origin/<default>` plus everything still pending, so the working files are the truth for the paths they cover. A file that looks like a credential stays out. If a step fails, `sync_commit` returns `deferred`, the files stay on disk and the next write or sweep retries.
 
 `check_deps.py` reports `unshipped`, one per brief, for a pending brief older than six hours (a land that has deferred, or one parked on a wip branch that nobody merged). `python scripts/host_land.py <queue>` lands one by hand.
+
+## Briefs are never lost or doubled by a merge
+
+Three layers keep one id one brief across merges and rebases:
+
+1. **Merge driver.** `queue_git_setup.py` (run by `init_queue.py` for a queue inside a git repo, and again after a clone) writes `<state>/*.md merge=claude-tasks-brief` into the queue's `.gitattributes` and sets `merge.claude-tasks-brief.driver` in the repo's config. `brief_merge_driver.py` merges a brief frontmatter key by key: a list key (`tags`, `blocked_by`, `requirements` and the like) keeps what either side added and honours what either side removed; a scalar both sides changed takes the side with the later `updated`, and a tie is a conflict; `id` must agree. The body merges as log appends where it can, otherwise as a text merge. Whatever cannot merge is left as a normal conflict, never as a doubled frontmatter.
+2. **Refusal on the automated paths.** Every rebase the queue runs itself (`git_sync`'s pull and rebase before a push, `host_land`'s rebase onto the default branch) goes through `_log_conflict.Rebase`, which compares the rebased tree with the local tip and the upstream tip. If a brief id that either filed is filed nowhere now, or an id is filed in two states, the push is refused, the files stay on disk, and the output names each id and the ref that filed it. A check that itself errors warns and lets the rebase through.
+3. **Hook warning.** The installed `post-merge` and `post-rewrite` hooks run `queue_merge_check.py`, which prints the same findings for a merge or rebase done by hand. It never fails the merge.
