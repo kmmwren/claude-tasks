@@ -113,5 +113,6 @@ Execute against the success criteria using the right approach (TDD for code, etc
   unless the brief explicitly authorises it. Prefer additive/reversible operations.
 - **No charges without explicit sign-off.** Any action that could cost money stops, states
   exactly what would be charged, and waits for the user to confirm.
-- **One brief at a time.** If you discover adjacent work, capture it with `queue-task`
-  rather than scope-creeping the current brief.
+- **One brief per execution.** If you discover adjacent work, capture it with `queue-task`
+  rather than scope-creeping the current brief. This limits scope, not concurrency: a queue
+  loop runs every unblocked actionable brief at once, one agent per brief (see `tasks-next`).
