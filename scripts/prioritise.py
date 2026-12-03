@@ -503,9 +503,7 @@ class _RankContext:
         graph = WaitGraph.build(queue)
         depth = graph.depth()
         scored = {
-            b.id: factors(
-                b.fields, today, leverage=int(depth(b.id)), weights=weights, scope_kind=scope.name
-            )
+            b.id: _score_brief(b.fields, b.id, today, depth, weights, scope)
             for b in queue
             if b.status in LIVE_DIRS
         }
@@ -537,11 +535,19 @@ class _RankContext:
         return own, max(own.total, round(self.inherited(bid), 1))
 
     def _score_unseen(self, brief: dict[str, Any]) -> Factors:
-        """A brief filed after the scoring scan (a router landing mid-pass) is scored from its own fields."""
-        leverage = int(self.depth(brief["id"]))
-        return factors(
-            brief, self.today, leverage=leverage, weights=self.weights, scope_kind=self.scope.name
-        )
+        """A brief filed by another process after the scoring scan is scored from its own fields."""
+        return _score_brief(brief, brief["id"], self.today, self.depth, self.weights, self.scope)
+
+
+def _score_brief(
+    fields: dict[str, Any],
+    bid: str,
+    today: datetime.date,
+    depth: Callable[[str], float],
+    weights: Weights,
+    scope: Scope,
+) -> Factors:
+    return factors(fields, today, leverage=int(depth(bid)), weights=weights, scope_kind=scope.name)
 
 
 def _annotate(f: pathlib.Path, b: dict[str, Any], ctx: _RankContext) -> dict[str, Any]:
