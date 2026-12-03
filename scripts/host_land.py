@@ -33,15 +33,15 @@ from _concurrency import NETWORK_TIMEOUT, repo_lock
 from _credentials import carries_credential
 from _default_branch import default_branch
 from _log_conflict import Rebase
+from _mirrored_rivals import rival_refusal
 from _paths import PROJECT_MARKER
 from _rescue import Advance, advance_or_rescue
 from done_guard import DoneBackstop, Scope, everything
 
 DEFAULT_MESSAGE = "queue: sync uncommitted briefs"
 WIP_PREFIX = "wip/tasks-"
-PUSH_ATTEMPTS = (
-    3  # pushes to the default branch before it is called a refusal; each lost race rebases first
-)
+# pushes to the default branch before it is called a refusal; each lost race rebases first
+PUSH_ATTEMPTS = 3
 STATE_PREFIX = ".tasks-"  # the per-clone lock and marks, which sit in the queue when it has no .git
 
 
@@ -241,7 +241,8 @@ def _land_on_default(queue: HostQueue, paths: list[str], message: str, default: 
     """The queue's pending files as one commit on origin's default branch; None when landed, else why not."""
     with _worktree(queue, f"origin/{default}") as wt:
         _mirror(queue.top, wt, paths)
-        return _push_default(queue, wt, default) if _record(wt, message) else None
+        refused = rival_refusal(lambda *args: _git(wt, *args), queue.rel)
+        return refused or (_push_default(queue, wt, default) if _record(wt, message) else None)
 
 
 def _park_on_wip(queue: HostQueue, paths: list[str], message: str, default: str) -> None:

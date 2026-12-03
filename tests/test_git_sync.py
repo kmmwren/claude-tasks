@@ -474,7 +474,8 @@ def test_a_push_refuses_a_brief_whose_id_origin_filed_elsewhere_since_the_commit
     parked = git(repo, "ls-remote", "--heads", "origin", branch).stdout.split()[0]
     assert parked == git(repo, "rev-parse", "HEAD").stdout.strip()
     out = capsys.readouterr().out
-    assert "inbox/moved.md would duplicate" in out and f"parked on origin/{branch}" in out
+    assert "inbox/moved.md duplicates the brief id filed at done/moved.md" in out
+    assert f"parked on origin/{branch}" in out
 
 
 def test_a_push_of_a_move_is_not_blocked_by_the_old_path_still_on_origin(tmp_path):

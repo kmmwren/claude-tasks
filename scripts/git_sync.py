@@ -29,7 +29,7 @@ from _concurrency import NETWORK_TIMEOUT, Deadline, HeldLock, repo_lock  # noqa:
 from _credentials import carries_credential  # noqa: E402
 from _default_branch import default_branch  # noqa: E402
 from _log_conflict import Rebase  # noqa: E402
-from _paths import is_brief, resolve_root  # noqa: E402
+from _paths import Rival, is_brief, resolve_root, rivals  # noqa: E402
 from _push_state import PushState  # noqa: E402
 from _tree_state import TreeState  # noqa: E402
 from done_guard import DoneBackstop, scope_of  # noqa: E402
@@ -203,7 +203,7 @@ def _diff_names(root: pathlib.Path, rev_range: str, kind: str) -> list[str]:
     return names
 
 
-def _rival_briefs(root: pathlib.Path) -> list[str]:
+def _rival_briefs(root: pathlib.Path) -> list[Rival]:
     """Briefs the unpushed commits add whose id origin already files in another state dir.
 
     The commit-time check sees only the state fetched then; a rival pushed since rebases cleanly
@@ -214,13 +214,9 @@ def _rival_briefs(root: pathlib.Path) -> list[str]:
         root, "ls-tree", "-r", "--name-only", remote, capture_output=True, text=True
     ).stdout.splitlines()
     moved_away = set(_diff_names(root, f"{remote}...HEAD", "D"))  # the old half of our own move
-    filed = [pathlib.PurePath(p) for p in listed if p not in moved_away and is_brief(p)]
-    added = (pathlib.PurePath(p) for p in _diff_names(root, f"{remote}...HEAD", "A") if is_brief(p))
-    return [
-        str(new)
-        for new in added
-        if any(f.name == new.name and f.parent != new.parent for f in filed)
-    ]
+    return rivals(
+        _diff_names(root, f"{remote}...HEAD", "A"), (p for p in listed if p not in moved_away)
+    )
 
 
 def _stage_named_briefs(
@@ -414,11 +410,9 @@ def _integrate_remote(root: pathlib.Path, deadline: Deadline) -> bool:
     refuses to move when an edit overlaps an incoming change.
     """
     _fetch_origin(root, deadline)
-    rivals = _rival_briefs(root)
-    if rivals:
-        why = (
-            f"{', '.join(rivals)} would duplicate a brief id origin already files in another state"
-        )
+    clashes = _rival_briefs(root)
+    if clashes:
+        why = "; ".join(map(str, clashes))
         _report_divergence(root, why, _park_local_commits(root, deadline))
         return False
     with scratch_worktree(root) as wt:

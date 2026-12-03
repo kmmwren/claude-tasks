@@ -22,12 +22,13 @@ stray run can never silently scatter folders into the wrong place.
 import _compat  # noqa: F401  - version guard; must run before the imports and annotations below
 
 # isort: split
+import dataclasses
 import os
 import pathlib
 import re
 import sys
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 
 TASK_DIRS = ("inbox", "ready", "in-progress", "blocked", "done", "parked")
 ENV_VAR = "CLAUDE_TASKS_DIR"
@@ -75,6 +76,28 @@ def is_brief(path: str | os.PathLike[str]) -> bool:
     """True if `path` names a task brief: a `.md` file directly inside a state directory."""
     pure = pathlib.PurePath(path)
     return pure.suffix == ".md" and pure.parent.name in TASK_DIRS
+
+
+@dataclasses.dataclass(frozen=True)
+class Rival:
+    """A brief file whose id is already filed in another state dir: two copies of one brief."""
+
+    new: pathlib.PurePath
+    filed: pathlib.PurePath
+
+    def __str__(self) -> str:
+        return f"{self.new} duplicates the brief id filed at {self.filed}"
+
+
+def rivals(added: Iterable[str], filed: Iterable[str]) -> list[Rival]:
+    """Each added brief paired with a filed brief of the same name in a different state dir."""
+    filed_briefs = [pathlib.PurePath(f) for f in filed if is_brief(f)]
+    return [
+        Rival(new, other)
+        for new in (pathlib.PurePath(a) for a in added if is_brief(a))
+        for other in filed_briefs
+        if other.name == new.name and other.parent != new.parent
+    ]
 
 
 def strip_comment(value: str) -> str:
