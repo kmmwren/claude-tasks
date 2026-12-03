@@ -69,14 +69,15 @@ from triage_close import (
 )
 from triage_collapse import Collapse, apply_collapse, plan_collapses
 from triage_declare import declare_empty
-from triage_enrich import Fill, PredictFn, claude_predict
+from triage_enrich import Fill, PredictFn, claude_predict, claude_search
 from triage_evidence import PrStates, cited_pulls
-from triage_promote import Gate, Promotion, promote
+from triage_promote import Gate, Promotion, Question, SearchOutcome, ask, promote
 from triage_route import Decision, Router, RouterCli, routes_by_project, routes_plan
 from triage_sources import LiveSources
 from triage_unchecked import clear_checked, load_unchecked, repeat_moves
 
 EX_TEMPFAIL = 75  # sysexits.h: temporary failure, the caller should retry later
+SEARCH_BATCH = 5  # a searching call reads sources per brief, so it takes fewer briefs than a fill
 
 
 @dataclasses.dataclass
@@ -88,6 +89,9 @@ class Report:
     promoted_as_filed: int = 0
     enrich_candidates: int = 0
     promoted_enriched: int = 0
+    search_candidates: int = 0
+    promoted_searched: int = 0
+    questions_asked: int = 0
     changed_underfoot: int = 0
     duplicates: int = 0
     ready_checked: int = 0
@@ -128,6 +132,7 @@ class Options:
     limit: int | None
     today: str
     classify: ClassifyFn | None = None
+    search: PredictFn | None = None
     log: ClassLog | None = None
     rules: CloseRules = CloseRules()
     states: PrStates = dataclasses.field(default_factory=PrStates.offline)
@@ -158,9 +163,18 @@ def _evidence(opts: Options, retired: Collection[str]) -> list[Move]:
     ]
 
 
-def _candidates(
-    opts: Options, report: Report, skip: Collection[str]
-) -> tuple[list[Promotion], list[Promotion]]:
+@dataclasses.dataclass(frozen=True)
+class Candidates:
+    filed: list[Promotion]
+    filled: list[Promotion]
+    searched: SearchOutcome
+
+    @property
+    def promotions(self) -> list[Promotion]:
+        return [*self.filed, *self.filled, *self.searched.promotions]
+
+
+def _candidates(opts: Options, report: Report, skip: Collection[str]) -> Candidates:
     inbox = [b for b in load_inbox(opts.root) if b.id not in skip]
     filed = [p for p in map(opts.gate.as_filed, inbox) if p is not None]
     to_fill = [b for b in inbox if opts.gate.needs_fill(b)][: opts.limit]
@@ -171,7 +185,25 @@ def _candidates(
         else []
     )
     report.promoted_as_filed, report.promoted_enriched = len(filed), len(filled)
-    return filed, filled
+    return Candidates(filed, filled, _search(opts, report, inbox))
+
+
+def _search(opts: Options, report: Report, inbox: Sequence[InboxBrief]) -> SearchOutcome:
+    """Search for the briefs that cite nothing live, so a raw capture is filled from what exists."""
+    to_search = [b for b in inbox if opts.gate.needs_search(b)][: opts.limit]
+    report.search_candidates = len(to_search)
+    if not opts.search:
+        return SearchOutcome()
+    outcome = opts.gate.search_all(to_search, opts.search, SEARCH_BATCH, opts.jobs)
+    report.promoted_searched = len(outcome.promotions)
+    return outcome
+
+
+def _ask_all(questions: Sequence[Question], opts: Options, report: Report) -> list[str]:
+    """Write each search's question into its brief; a dry run writes nothing."""
+    asked = [q.brief.id for q in questions if opts.apply and ask(q, opts.root, opts.today)]
+    report.questions_asked = len(asked) if opts.apply else len(questions)
+    return asked
 
 
 def _promote_all(promotions: Sequence[Promotion], opts: Options, report: Report) -> list[Promotion]:
@@ -287,14 +319,17 @@ def _classify_and_promote(
     dupes = duplicate_map(groups)
     fixed = fixed_calls(dupes, log.sent_back())
     report.duplicates = len(dupes)
-    filed, filled = _candidates(opts, report, {*fixed, *finished_inbox})
+    found = _candidates(opts, report, {*fixed, *finished_inbox})
     inbox = [b for b in load_inbox(opts.root) if b.id not in finished_inbox]
-    verdicts = _classify(opts, report, log, fixed, [*filed, *filled], inbox)
-    promoted = _promote_and_record(opts, report, log, verdicts, [*filed, *filled])
+    verdicts = _classify(opts, report, log, fixed, found.promotions, inbox)
+    promoted = _promote_and_record(opts, report, log, verdicts, found.promotions)
+    asked = _ask_all(found.searched.questions, opts, report)
     standing = [v for v in verdicts if v.brief_id not in retired]
-    routable = _routable([*filed, *filled], promoted, opts.apply)
+    routable = _routable(found.promotions, promoted, opts.apply)
     ready_repeats = unchecked_duplicate_map(groups)
-    return Standing(standing, {b.id: b for b in inbox}, dupes, promoted, routable, ready_repeats)
+    return Standing(
+        standing, {b.id: b for b in inbox}, dupes, [*promoted, *asked], routable, ready_repeats
+    )
 
 
 def _routable(
@@ -369,7 +404,8 @@ def _alert_and_commit(
     report.committed = (bool(touched) or alerted) and (
         sync_commit(
             f"triage: collapse {report.collapsed_children} into {report.collapsed_groups}, "
-            f"promote {report.promoted_as_filed + report.promoted_enriched} inbox briefs to ready, "
+            f"promote {report.promoted_as_filed + report.promoted_enriched + report.promoted_searched} "
+            f"inbox briefs to ready, ask {report.questions_asked}, "
             f"close {len(applied.landed)}, alert {len(report.alerts) if alerted else 0}",
             opts.root,
             ids=sorted(set(touched)),
@@ -449,28 +485,37 @@ def _parser() -> argparse.ArgumentParser:
     return ap
 
 
-def _llm_calls(
-    args: argparse.Namespace, root: pathlib.Path
-) -> tuple[PredictFn | None, ClassifyFn | None]:
-    """The fill and classify calls when `--llm` is set, both on the queue's configured launcher."""
+@dataclasses.dataclass(frozen=True)
+class LlmCalls:
+    predict: PredictFn | None = None
+    classify: ClassifyFn | None = None
+    search: PredictFn | None = None
+
+
+def _llm_calls(args: argparse.Namespace, root: pathlib.Path) -> LlmCalls:
+    """The fill, classify and search calls when `--llm` is set, all on the queue's configured launcher."""
     if not args.llm:
-        return None, None
+        return LlmCalls()
     launch = configured_launch(root)
-    return (
+    return LlmCalls(
         _progress(claude_predict(args.model, launch=launch)),
         claude_classify(args.model, launch=launch),
+        _progress(claude_search(args.model, launch=launch)),
     )
 
 
 def _options(args: argparse.Namespace, root: pathlib.Path) -> Options:
     states = PrStates()
     gate = Gate(LiveSources(root, prs=states))
-    predict, classifier = _llm_calls(args, root)
+    calls = _llm_calls(args, root)
     today = datetime.date.today().isoformat()
-    base = Options(root, args.apply, gate, predict, args.batch_size, args.jobs, args.limit, today)
+    base = Options(
+        root, args.apply, gate, calls.predict, args.batch_size, args.jobs, args.limit, today
+    )
     return dataclasses.replace(
         base,
-        classify=classifier,
+        classify=calls.classify,
+        search=calls.search,
         rules=CloseRules.load(root),
         states=states,
         notify=session_alert_notifier(),

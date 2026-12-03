@@ -52,6 +52,12 @@ def _opts(root, apply, predict=_fill):
     )
 
 
+@pytest.fixture(autouse=True)
+def no_search(monkeypatch):
+    """main's searching call never reaches a real model here; tests that need it stub their own."""
+    monkeypatch.setattr(triage, "claude_search", lambda model, launch=None: lambda briefs: {})
+
+
 def test_dry_run_counts_without_writing(tmp_path, synced):
     root = make_inbox(tmp_path, QUEUE)
     report = triage.run(_opts(root, apply=False))
@@ -116,14 +122,19 @@ def test_main_wires_the_llm_backend(tmp_path, capsys, monkeypatch, offline):
         launchers.append(launch)
         return lambda briefs, examples: {}
 
+    def searcher(model, launch):
+        launchers.append(launch)
+        return lambda briefs: {}
+
     monkeypatch.setattr(triage, "claude_predict", predictor)
     monkeypatch.setattr(triage, "claude_classify", classifier)
+    monkeypatch.setattr(triage, "claude_search", searcher)
     root = make_inbox(tmp_path, {"thin": QUEUE["thin"]})
     script = installed_launcher(tmp_path)
     (root / "tasks.toml").write_text(f'[rank]\nlauncher = "{script}"\n')
     triage.main(["promote", "--root", str(root), "--llm"])
     assert json.loads(capsys.readouterr().out)["promoted_enriched"] == 1
-    assert launchers == [ScriptLaunch(str(script))] * 2
+    assert launchers == [ScriptLaunch(str(script))] * 3
 
 
 def _log(root):

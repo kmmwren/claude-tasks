@@ -138,6 +138,28 @@ class LiveSources:
         )
 
 
+def checkable(source: str) -> bool:
+    """A source LiveSources can confirm; Slack and Confluence links and bare names cannot be checked."""
+    matched = (
+        GH_ISSUE.fullmatch(source) or GH_TREE.fullmatch(source) or QUEUE_BRIEF.fullmatch(source)
+    )
+    return bool(matched) or source.startswith(("~", "/"))
+
+
+def checkable_cited(generated: str) -> list[str]:
+    return sorted(filter(checkable, cited_sources(generated)))
+
+
+def holds(generated: str, exists: SourceCheck) -> bool:
+    """Every checkable source `generated` cites exists, so it invents none."""
+    return all(map(exists, checkable_cited(generated)))
+
+
+def self_grounded(generated: str, exists: SourceCheck) -> bool:
+    """`generated` cites a checkable source of its own, and every one it cites exists."""
+    return bool(checkable_cited(generated)) and holds(generated, exists)
+
+
 def grounded(generated: str, original: str, exists: SourceCheck) -> bool:
     """`generated` cites only sources from `original`, and at least one of them exists."""
     cited = cited_sources(generated)

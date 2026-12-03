@@ -198,19 +198,35 @@ def configured_launch(root: str | os.PathLike[str]) -> Launch:
     return resolve_launch(rank_table(root).get("launcher"))
 
 
-def command(model: str, schema: dict[str, Any], launch: Launch) -> list[str]:
-    """Headless claude with no tools, no MCP servers, no settings and no saved session."""
+@dataclasses.dataclass(frozen=True)
+class Toolset:
+    """What a headless call may use: nothing by default, or only the named read-only tools."""
+
+    allowed: tuple[str, ...] = ()
+    dirs: tuple[str, ...] = ()
+
+    def args(self) -> list[str]:
+        if not self.allowed:
+            return ["--tools", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}']
+        builtins = sorted({t.split("(")[0] for t in self.allowed if not t.startswith("mcp__")})
+        dirs = [str(pathlib.Path(d).expanduser()) for d in self.dirs]
+        return ["--tools", ",".join(builtins), "--allowedTools", *self.allowed, "--add-dir", *dirs]
+
+
+NO_TOOLS = Toolset()
+
+
+def command(
+    model: str, schema: dict[str, Any], launch: Launch, tools: Toolset = NO_TOOLS
+) -> list[str]:
+    """Headless claude with no settings, no saved session, and only `tools` (none by default)."""
     return launch.argv(
         [
             "--model",
             model,
-            "--tools",
-            "",
+            *tools.args(),
             "--setting-sources",
             "",
-            "--strict-mcp-config",
-            "--mcp-config",
-            '{"mcpServers":{}}',
             "--no-session-persistence",
             "--output-format",
             "json",
@@ -227,10 +243,11 @@ def ask_json(
     reason: str,
     timeout: int = 600,
     launch: Launch = DirectLaunch(),
+    tools: Toolset = NO_TOOLS,
 ) -> Any:
     """The structured output of one call, or None when it fails, answers off-schema or capacity is spent."""
     spent = _no_capacity.is_set()
-    answer = None if spent else _ask(prompt, schema, model, reason, timeout, launch)
+    answer = None if spent else _ask(prompt, schema, model, reason, timeout, launch, tools)
     TALLY.record(answer is not None, skipped=spent)
     return answer
 
@@ -268,9 +285,15 @@ def no_capacity() -> bool:
 
 
 def _ask(
-    prompt: str, schema: dict[str, Any], model: str, reason: str, timeout: int, launch: Launch
+    prompt: str,
+    schema: dict[str, Any],
+    model: str,
+    reason: str,
+    timeout: int,
+    launch: Launch,
+    tools: Toolset = NO_TOOLS,
 ) -> Any:
-    argv = command(model, schema, launch)
+    argv = command(model, schema, launch, tools)
     try:
         with tempfile.TemporaryDirectory() as scratch:
             out = subprocess.run(

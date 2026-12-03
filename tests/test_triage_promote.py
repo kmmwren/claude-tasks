@@ -3,8 +3,8 @@
 import pytest
 from transition import BRIEF_DIRS
 from triage_brief import InboxBrief, load_inbox
-from triage_enrich import Fill
-from triage_promote import Gate, depends_on_nothing, promote
+from triage_enrich import DECISION_LABEL, Basis, Fill
+from triage_promote import Gate, Question, ask, depends_on_nothing, promote
 
 from tests.queue_helpers import inbox_text, make_inbox
 
@@ -133,3 +133,56 @@ def test_depends_on_nothing_needs_a_declaration_and_no_blockers(tmp_path):
     assert depends_on_nothing(_brief(tmp_path, blocked_by="[]"))
     assert not depends_on_nothing(_brief(tmp_path))
     assert not depends_on_nothing(_brief(tmp_path, blocked_by="[a-1]"))
+
+
+def _capture(tmp_path):
+    """A raw capture as filed: a context line, no goal, no criteria, no source, no declaration."""
+    text = inbox_text("clear-down-open-prs", title="Clear down open PRs", context="Too many open.")
+    return InboxBrief(tmp_path / "clear-down-open-prs.md", text)
+
+
+def _searched(basis, context, question=""):
+    return Fill("No open PRs left.", ("Zero open PRs.",), context, (), basis, question)
+
+
+def test_a_raw_capture_citing_nothing_needs_a_search_not_a_fill(tmp_path):
+    capture = _capture(tmp_path)
+    assert GATE.needs_search(capture) and not GATE.needs_fill(capture)
+    assert not GATE.needs_search(_brief(tmp_path, title="Fix o/r#1"))
+
+
+def test_a_raw_capture_promotes_on_work_the_search_found(tmp_path):
+    found = GATE.searched(_capture(tmp_path), _searched(Basis.FOUND, "Tracked in o/r#1."))
+    assert found is not None and "Tracked in o/r#1." in found.candidate.context
+    assert "blocked_by: []" in found.candidate.text
+
+
+def test_a_found_fill_citing_an_invented_source_stays(tmp_path):
+    assert GATE.searched(_capture(tmp_path), _searched(Basis.FOUND, "Tracked in o/r#9.")) is None
+    assert GATE.searched(_capture(tmp_path), _searched(Basis.FOUND, "Discussed in Slack.")) is None
+
+
+def test_a_labelled_decision_promotes_and_an_unlabelled_or_invented_one_does_not(tmp_path):
+    decided = f"{DECISION_LABEL} close each stale PR."
+    assert GATE.searched(_capture(tmp_path), _searched(Basis.DECIDED, decided)) is not None
+    assert GATE.searched(_capture(tmp_path), _searched(Basis.DECIDED, "Close them.")) is None
+    invented = f"{DECISION_LABEL} as in o/r#9."
+    assert GATE.searched(_capture(tmp_path), _searched(Basis.DECIDED, invented)) is None
+
+
+def test_a_question_never_promotes_and_is_written_to_the_brief_s_notes(tmp_path):
+    capture = _capture(tmp_path)
+    capture.path.write_text(capture.text)
+    fill = _searched(Basis.ASK, "", "Close or merge? Recommend close.")
+    outcome = GATE.search_all([capture], lambda batch: {capture.id: fill}, size=5, jobs=1)
+    assert outcome.promotions == [] and [q.text for q in outcome.questions] == [fill.question]
+    assert ask(outcome.questions[0], tmp_path, "2026-12-03")
+    asked = InboxBrief(capture.path, capture.path.read_text())
+    assert "- Asked 2026-12-03: Close or merge? Recommend close." in asked.text
+    assert not GATE.needs_search(asked)
+
+
+def test_a_question_is_not_written_over_a_brief_changed_since_it_was_read(tmp_path):
+    capture = _capture(tmp_path)
+    capture.path.write_text(capture.text + "edited\n")
+    assert not ask(Question(capture, "Which?"), tmp_path, "2026-12-03")

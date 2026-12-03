@@ -4,7 +4,19 @@ import pytest
 import triage_enrich
 from headless import ScriptLaunch
 from triage_brief import InboxBrief
-from triage_enrich import FILL_SCHEMA, Fill, apply_fill, claude_predict, parse_fills, render_prompt
+from triage_enrich import (
+    FILL_SCHEMA,
+    SEARCH_INSTRUCTIONS,
+    SEARCH_SCHEMA,
+    SEARCH_TOOLS,
+    Basis,
+    Fill,
+    apply_fill,
+    claude_predict,
+    claude_search,
+    parse_fills,
+    render_prompt,
+)
 
 from tests.queue_helpers import inbox_text
 
@@ -98,3 +110,30 @@ def test_apply_fill_keeps_the_brief_s_own_declaration(tmp_path):
     )
     filled = apply_fill(declared, Fill("Ship.", ("It ships.",), "See o/r#2.", ()))
     assert filled.fields["blocked_by"] == "[a-1]"
+
+
+def test_search_asks_with_read_only_tools_and_keeps_the_basis_and_question(brief, monkeypatch):
+    def ask(prompt, schema, model, reason, timeout, launch, tools):
+        assert SEARCH_INSTRUCTIONS in prompt and schema is SEARCH_SCHEMA and tools is SEARCH_TOOLS
+        item = dict(id="b", goal="G", criteria=["C"], context="X", blocked_by=[])
+        return {"briefs": [item | {"basis": "ask", "question": " Which repo? "}]}
+
+    monkeypatch.setattr(triage_enrich, "ask_json", ask)
+    fill = claude_search("m", launch=LAUNCH)([brief])["b"]
+    assert (fill.basis, fill.question) == (Basis.ASK, "Which repo?")
+
+
+def test_search_tools_are_read_only():
+    args = " ".join(SEARCH_TOOLS.args())
+    assert "Write" not in args and "Edit" not in args and "bypass" not in args
+    shell = [t for t in SEARCH_TOOLS.allowed if t.startswith("Bash")]
+    assert shell and all(
+        t.startswith(("Bash(gh search:", "Bash(gh pr view:", "Bash(gh issue view:")) for t in shell
+    )
+
+
+def test_a_searched_context_is_added_beside_the_filed_one(brief):
+    searched = apply_fill(brief, Fill("G", ("C",), "Found in o/r#1.", (), Basis.FOUND))
+    assert "See o/r#2." in searched.context and "Found in o/r#1." in searched.context
+    filled = apply_fill(brief, Fill("G", ("C",), "Found in o/r#1.", ()))
+    assert "Found in o/r#1." not in filled.context

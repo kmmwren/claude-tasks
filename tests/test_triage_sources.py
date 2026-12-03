@@ -8,10 +8,13 @@ import triage_sources
 from triage_sources import (
     LiveSources,
     PrState,
+    checkable,
     cited_sources,
     gh_resolves,
     grounded,
+    holds,
     pr_state,
+    self_grounded,
     specific_path,
 )
 
@@ -200,3 +203,37 @@ def test_gh_resolves_treats_a_missing_gh_as_not_found(monkeypatch):
 
     monkeypatch.setattr(triage_sources.subprocess, "run", boom)
     assert not gh_resolves("repos/o/r")
+
+
+@pytest.mark.parametrize(
+    "source, ok",
+    [
+        ("o/r#1", True),
+        ("https://github.com/o/r/pull/3", True),
+        ("https://github.com/o/r/tree/main/scripts", True),
+        ("done/some-brief.md", True),
+        ("~/work-tasks/done/x.md", True),
+        ("/Users/k/.claude/projects/p/s.jsonl", True),
+        ("https://panaseer.slack.com/archives/C1/p1", False),
+        ("https://panaseer.atlassian.net/wiki/spaces/X/pages/1", False),
+        ("ABC-1", False),
+        ("add_task.py", False),
+    ],
+)
+def test_only_sources_live_sources_can_confirm_are_checkable(source, ok):
+    assert checkable(source) is ok
+
+
+def test_a_search_fill_is_self_grounded_by_a_live_source_it_cites_itself():
+    assert self_grounded("Found in o/r#1.", {"o/r#1"}.__contains__)
+
+
+def test_a_search_fill_citing_only_uncheckable_sources_is_not_self_grounded():
+    slack = "Asked in https://panaseer.slack.com/archives/C1/p1 about ABC-1."
+    assert not self_grounded(slack, lambda _: True)
+
+
+def test_an_invented_checkable_source_fails_a_search_fill_even_beside_a_real_one():
+    assert not self_grounded("See o/r#1 and o/r#9.", {"o/r#1"}.__contains__)
+    assert not holds("Decided; see o/r#9.", {"o/r#1"}.__contains__)
+    assert holds("Decided, per ABC-1.", lambda _: False)
