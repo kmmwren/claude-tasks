@@ -50,6 +50,11 @@ class RunTotals:
     questions_asked: int = 0
     search_unsettled: int = 0
 
+    @property
+    def needs_info_to_ready(self) -> int:
+        """Briefs that were not complete as filed and reached ready through a fill or a search."""
+        return self.promoted_enriched + self.promoted_searched
+
 
 def record_run(root: pathlib.Path, report: Counted) -> None:
     """Append this run's line; a queue that cannot take it loses the line, never the run."""

@@ -574,6 +574,40 @@ def test_triage_runs_are_summed_over_the_complete_days_of_the_window(tmp_path):
     assert (runs.promoted_searched, runs.questions_asked, runs.search_unsettled) == (4, 1, 2)
 
 
+def _recorded_totals(tmp_path, **counts):
+    repo = _repo(tmp_path)
+    (repo / "maintain").mkdir()
+    (repo / "maintain" / "triage-runs.jsonl").write_text(_run_row(_ago(2), **counts) + "\n")
+    return _measure(repo).triage_runs
+
+
+def test_searched_promotions_are_counted(tmp_path):
+    assert _recorded_totals(tmp_path, promoted_searched=3).promoted_searched == 3
+
+
+def test_questions_asked_are_counted(tmp_path):
+    assert _recorded_totals(tmp_path, questions_asked=2).questions_asked == 2
+
+
+def test_unsettled_searches_are_counted(tmp_path):
+    assert _recorded_totals(tmp_path, search_unsettled=5).search_unsettled == 5
+
+
+def test_needs_info_to_ready_is_the_enriched_and_searched_not_those_filed_complete(tmp_path):
+    runs = _recorded_totals(tmp_path, promoted_as_filed=7, promoted_enriched=2, promoted_searched=3)
+
+    assert runs.needs_info_to_ready == 5
+
+
+def test_the_json_carries_needs_info_to_ready_beside_the_recorded_counts(tmp_path):
+    repo = _repo(tmp_path)
+    (repo / "maintain").mkdir()
+    row = _run_row(_ago(2), promoted_enriched=1, promoted_searched=4)
+    (repo / "maintain" / "triage-runs.jsonl").write_text(row + "\n")
+
+    assert _measure(repo).as_json()["triage_runs"]["needs_info_to_ready"] == 5
+
+
 def test_no_triage_runs_file_means_no_runs_not_an_error(tmp_path):
     assert _measure(_repo(tmp_path)).triage_runs.runs == 0
 
@@ -617,6 +651,7 @@ def test_the_command_exits_0_when_nothing_is_wrong_and_prints_every_measure_as_j
             "promoted_searched": 0,
             "questions_asked": 0,
             "search_unsettled": 0,
+            "needs_info_to_ready": 0,
         },
     }
     assert len(data["days"]) == 8 and data["days"][-1]["partial"] is True

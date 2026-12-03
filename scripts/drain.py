@@ -15,7 +15,9 @@ and a third, that neither number is gamed: a brief is not closed into Done, or d
   ready_in_window               briefs that arrived in ready/ (not bounced back from in-progress or blocked)
   ready_done_window             briefs that went from ready, in-progress or blocked to done as finished work
   ready_closed_other_window     the same moves, closed as won't-do, superseded or a duplicate: not throughput
-  triage_runs                   what triage did over the window, from maintain/triage-runs.jsonl
+  triage_runs                   what triage did over the window, from maintain/triage-runs.jsonl: briefs promoted as
+                                filed, enriched or searched, needs_info_to_ready (enriched + searched), questions asked
+                                and searches left unsettled
   problems, problem             what is wrong; `problem` is the same list joined by "; ", or null
 
 A move between folders usually rewrites the brief's status line, so git rename detection misses it.
@@ -120,6 +122,7 @@ class Drain:
     def as_json(self) -> dict[str, object]:
         """The existing keys first, then the flow measures."""
         data = dataclasses.asdict(self)
+        data["triage_runs"]["needs_info_to_ready"] = self.triage_runs.needs_info_to_ready
         legacy = {
             k: data.pop(k)
             for k in ("inbox", "oldest_days", "awaiting_answer", "arrived_24h", "left_24h")

@@ -45,3 +45,12 @@ def test_a_queue_that_cannot_take_the_line_loses_the_line_not_the_run(tmp_path, 
     triage_runs.record_run(tmp_path, triage.Report())
 
     assert "cannot record this run" in capsys.readouterr().err
+
+
+def test_the_search_counts_of_a_report_reach_the_line(tmp_path):
+    report = triage.Report(promoted_searched=3, questions_asked=2, search_unsettled=5)
+
+    triage_runs.record_run(tmp_path, report)
+
+    [row] = _lines(tmp_path)
+    assert (row["promoted_searched"], row["questions_asked"], row["search_unsettled"]) == (3, 2, 5)
