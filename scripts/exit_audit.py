@@ -31,16 +31,19 @@ from _paths import require_queue, resolve_root
 from deps import declares_dependencies, fm
 from done_guard import SECTION
 from exit_audit_checks import (
+    EXCERPT_CHARS,
     Check,
     Checked,
     CheckName,
     Github,
     RefLookup,
+    SourceReader,
     Verdict,
     check_citations,
     check_deleted,
     check_parked,
     check_references,
+    cited_excerpts,
 )
 from exit_audit_judge import Case, CaseKind, JudgeFn, claude_judge
 from exit_audit_moves import (
@@ -57,7 +60,8 @@ from headless import configured_launch
 from maintain_state import STATE_DIR, LastRun
 from transition import find_brief, move_brief
 from triage_close import CLOSING_FIELDS, REOPENED_FIELD
-from triage_sources import LiveSources, SourceCheck
+from triage_enrich import SEARCH_TOOLS
+from triage_sources import QUEUE_BRIEF, LiveSources, SourceCheck
 
 TIER = "exit-audit"
 LOG = f"{STATE_DIR}/exit-audit.jsonl"
@@ -107,6 +111,53 @@ def source_exists(root: pathlib.Path) -> SourceCheck:
         return live(source)
 
     return exists
+
+
+def queue_brief_text(root: pathlib.Path) -> SourceReader:
+    """The text of a cited queue brief such as `done/<id>.md`, read only if it stays inside the queue."""
+    guarded = local_file_text([root])
+
+    def read(source: str) -> str | None:
+        found = QUEUE_BRIEF.fullmatch(source)
+        path = find_brief(found[1], root) if found else None
+        return guarded(str(path.resolve())) if path else None
+
+    return read
+
+
+def local_file_text(allowed: Sequence[pathlib.Path]) -> SourceReader:
+    """The text of a cited local file, only below the folders the search itself was allowed to read."""
+    roots = [p.resolve() for p in allowed]
+
+    def read(source: str) -> str | None:
+        if not source.startswith(("~", "/")):
+            return None
+        path = pathlib.Path(source).expanduser().resolve()
+        if not (path.is_file() and any(path.is_relative_to(r) for r in roots)):
+            return None
+        return head(path)
+
+    return read
+
+
+def head(path: pathlib.Path) -> str | None:
+    """One character more than an excerpt keeps, so a longer file is still told from one that fits."""
+    try:
+        with path.open(errors="replace") as f:
+            return f.read(EXCERPT_CHARS + 1)
+    except OSError:
+        return None
+
+
+def source_reader(root: pathlib.Path) -> SourceReader:
+    """Reads a cited queue brief or an allowed local file; the judge reads a GitHub source with gh."""
+    queue = queue_brief_text(root)
+    local = local_file_text([root, *(pathlib.Path(d).expanduser() for d in SEARCH_TOOLS.dirs)])
+    return lambda source: queue(source) or local(source)
+
+
+def unread(_source: str) -> None:
+    """The reader of a caller that supplies none: the judge then sees the brief alone."""
 
 
 def audited_today(root: pathlib.Path, now: dt.datetime) -> bool:
@@ -166,6 +217,7 @@ class Auditor:
     today: dt.date
     dry_run: bool = False
     budget: int = JUDGE_BUDGET
+    read_source: SourceReader = unread
 
     def run(self, picked: Sequence[tuple[MoveClass, Move]]) -> Audit:
         audit = Audit()
@@ -206,9 +258,9 @@ class Auditor:
             case MoveClass.SEARCH_PROMOTED:
                 text = self.history.text(move)
                 checked = check_citations(text, move.brief_id, self.github, self.other_exists)
-                return self._then_judge(
-                    move, checked, Case(CaseKind.PROMOTED, move.brief_id, text, checked.states)
-                )
+                excerpts = cited_excerpts(text, move.brief_id, self.read_source)
+                case = Case(CaseKind.PROMOTED, move.brief_id, text, checked.states, excerpts)
+                return self._then_judge(move, checked, case)
             case MoveClass.PARKED:
                 return [self._result(move, check_parked(self.history.text(move)))]
             case MoveClass.DELETED:
@@ -286,7 +338,16 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     picked = sample(classes, a.per_class, now.date())
     judge = claude_judge(a.model, launch=configured_launch(root))
-    auditor = Auditor(root, history, Github(), judge, source_exists(root), now.date(), a.dry_run)
+    auditor = Auditor(
+        root,
+        history,
+        Github(),
+        judge,
+        source_exists(root),
+        now.date(),
+        a.dry_run,
+        read_source=source_reader(root),
+    )
     audit = auditor.run(picked)
     if not a.dry_run:
         AuditLog(root).append(audit.results)

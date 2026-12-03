@@ -29,6 +29,7 @@ from triage_sources import GH_ISSUE, SourceCheck, checkable_cited, cites_brief
 
 ROUTED_LOG = "routed.jsonl"
 GH_TIMEOUT = 30.0
+EXCERPT_CHARS = 3000
 MISSING_MARKERS = ("Could not resolve", "Not Found", "HTTP 404")
 _URL = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/(pull|issues|commit)/([0-9A-Za-z]+)")
 _SLUG = re.compile(r"(?<![\w/.-])([\w.-]+/[\w.-]+)#(\d+)\b")
@@ -240,12 +241,42 @@ def _is_github_ref(source: str) -> bool:
     return bool(GH_ISSUE.fullmatch(source) or _URL.fullmatch(source))
 
 
+def _promoted_sources(text: str, brief_id: str) -> list[str]:
+    """What a search-promoted brief's context cites, other than the brief itself."""
+    return [s for s in checkable_cited(section(text, "Context")) if not cites_brief(s, brief_id)]
+
+
+SourceReader = Callable[[str], str | None]
+
+
+@dataclasses.dataclass(frozen=True)
+class Excerpt:
+    """The start of a cited source; `truncated` tells the judge the claim may sit in the part it cannot see."""
+
+    text: str
+    truncated: bool = False
+
+
+def cited_excerpts(text: str, brief_id: str, read: SourceReader) -> dict[str, Excerpt]:
+    """What each cited source that is not on GitHub says; the judge reads a GitHub one itself through gh.
+
+    A source that exists proves nothing until the judge can see what it says, so it is handed the
+    text rather than left to answer `unclear` about a file it cannot open.
+    """
+    sources = [s for s in _promoted_sources(text, brief_id) if not _is_github_ref(s)]
+    return {s: _excerpt(body) for s in sources if (body := read(s))}
+
+
+def _excerpt(body: str) -> Excerpt:
+    return Excerpt(body[:EXCERPT_CHARS], len(body) > EXCERPT_CHARS)
+
+
 def check_citations(
     text: str, brief_id: str, lookup: RefLookup, other_exists: SourceCheck
 ) -> Checked:
     """The sources a search-promoted brief cites resolve; a labelled decision may cite none."""
     context = section(text, "Context")
-    sources = [s for s in checkable_cited(context) if not cites_brief(s, brief_id)]
+    sources = _promoted_sources(text, brief_id)
     findings = Findings()
     findings.look_up(references(context), lookup)
     findings.missing += [s for s in sources if not _is_github_ref(s) and not other_exists(s)]
