@@ -95,8 +95,8 @@ For each brief, in this order:
    "decided". The context starts "{DECISION_LABEL}", says what you decided and why, and may cite
    a Slack or Confluence link that supports it.
 4. Only when the answer needs money, an irreversible outward action, knowledge only Katherine
-   has, or credentials: basis "ask", and question is one standalone sentence naming the options
-   and your recommendation. Otherwise question is "".
+   has, or credentials: basis "ask", and question is one standalone sentence naming the options,
+   ending "Recommendation: <the option you would take>." Otherwise question is "".
 Never copy customer data, personal data or credentials into any field; cite a link instead.
 Cite a file as a GitHub link or an absolute path: a repo-relative path cannot be checked, and any
 citation that does not resolve keeps the brief in the inbox.

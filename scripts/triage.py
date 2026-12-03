@@ -71,7 +71,17 @@ from triage_collapse import Collapse, apply_collapse, plan_collapses
 from triage_declare import declare_empty
 from triage_enrich import Fill, PredictFn, claude_predict, claude_search
 from triage_evidence import PrStates, cited_pulls
-from triage_promote import Gate, Promotion, SearchOutcome, Unsettled, promote, record
+from triage_promote import (
+    Gate,
+    Promotion,
+    SearchOutcome,
+    Unsettled,
+    answered,
+    promote,
+    record,
+    rewrite,
+)
+from triage_questions import Poster, store_poster, unposted
 from triage_route import Decision, Router, RouterCli, routes_by_project, routes_plan
 from triage_sources import LiveSources
 from triage_unchecked import clear_checked, load_unchecked, repeat_moves
@@ -92,6 +102,8 @@ class Report:
     search_candidates: int = 0
     promoted_searched: int = 0
     questions_asked: int = 0
+    questions_posted: int = 0
+    answers_folded: int = 0
     search_unsettled: int = 0
     changed_underfoot: int = 0
     duplicates: int = 0
@@ -139,6 +151,7 @@ class Options:
     states: PrStates = dataclasses.field(default_factory=PrStates.offline)
     notify: Notifier = undelivered
     router: Router | None = None
+    ask: Poster = unposted
 
 
 def _count(root: pathlib.Path, folder: str) -> int:
@@ -202,13 +215,23 @@ def _search(opts: Options, report: Report, inbox: Sequence[InboxBrief]) -> Searc
 
 
 def _record_unsettled(unsettled: Sequence[Unsettled], opts: Options, report: Report) -> list[str]:
-    """Stamp each brief the search left, with its question; a dry run writes nothing."""
-    written = {u.brief.id for u in unsettled if opts.apply and record(u, opts.root, opts.today)}
-    kept = [u for u in unsettled if not opts.apply or u.brief.id in written]
+    """Stamp each brief the search left, sending its question to Katherine; a dry run writes nothing."""
+    sent = [u.posted(opts.ask) for u in unsettled] if opts.apply else list(unsettled)
+    written = {u.brief.id for u in sent if opts.apply and record(u, opts.root, opts.today)}
+    kept = [u for u in sent if not opts.apply or u.brief.id in written]
     report.search_unsettled = len(kept)
     report.questions_asked = sum(1 for u in kept if u.question)
+    report.questions_posted = sum(1 for u in kept if u.blocker)
     report.changed_underfoot += len(unsettled) - len(kept)
     return sorted(written)
+
+
+def _fold_answers(opts: Options, report: Report) -> list[str]:
+    """Bring each settled question's answer into the brief waiting on it, so the search takes it up."""
+    folds = [(b, f) for b in load_inbox(opts.root) if (f := answered(b, opts.root, opts.today))]
+    written = [b.id for b, f in folds if opts.apply and rewrite(b, f, opts.root)]
+    report.answers_folded = len(written) if opts.apply else len(folds)
+    return written
 
 
 def _promote_all(promotions: Sequence[Promotion], opts: Options, report: Report) -> list[Promotion]:
@@ -410,7 +433,7 @@ def _alert_and_commit(
         sync_commit(
             f"triage: collapse {report.collapsed_children} into {report.collapsed_groups}, "
             f"promote {report.promoted_as_filed + report.promoted_enriched + report.promoted_searched} "
-            f"inbox briefs to ready, ask {report.questions_asked}, "
+            f"inbox briefs to ready, ask {report.questions_asked}, fold {report.answers_folded}, "
             f"close {len(applied.landed)}, alert {len(report.alerts) if alerted else 0}",
             opts.root,
             ids=sorted(set(touched)),
@@ -426,6 +449,7 @@ def run(opts: Options) -> Report:
     report.corrections_logged = len(reconcile(opts.root, log)) if opts.apply else 0
     touched, retired = _collapse(opts, report)
     touched += _declare(opts, report)
+    touched += _fold_answers(opts, report)
     finished = _evidence(opts, retired)
     standing = _classify_and_promote(opts, report, log, retired, finished)
     touched += standing.written
@@ -527,6 +551,7 @@ def _options(args: argparse.Namespace, root: pathlib.Path) -> Options:
         states=states,
         notify=session_alert_notifier(),
         router=RouterCli.configured(),
+        ask=store_poster(),
     )
 
 

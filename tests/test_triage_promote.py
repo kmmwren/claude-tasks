@@ -4,7 +4,16 @@ import pytest
 from transition import BRIEF_DIRS
 from triage_brief import InboxBrief, load_inbox
 from triage_enrich import DECISION_LABEL, Basis, Fill
-from triage_promote import SEARCHED, Gate, Unsettled, depends_on_nothing, promote, record
+from triage_promote import (
+    SEARCHED,
+    Gate,
+    Unsettled,
+    answered,
+    depends_on_nothing,
+    promote,
+    record,
+    rewrite,
+)
 
 from tests.queue_helpers import inbox_text, make_inbox
 
@@ -217,3 +226,90 @@ def test_a_search_stamp_is_not_written_over_a_brief_changed_since_it_was_read(tm
     capture = _capture(tmp_path)
     capture.path.write_text(capture.text + "edited\n")
     assert not record(Unsettled(capture, "Which?"), tmp_path, TODAY)
+
+
+def _blocked_capture(tmp_path, blockers="[q-x]", searched=TODAY):
+    text = inbox_text(
+        "waiting",
+        title="Clear down open PRs",
+        context="Too many open.",
+        extra=f"blockers: {blockers}\nsearched: {searched}\n",
+    )
+    return InboxBrief(tmp_path / "inbox" / "waiting.md", text)
+
+
+def _question(root, folder, qid, answer=""):
+    (root / folder).mkdir(parents=True, exist_ok=True)
+    (root / folder / f"{qid}.md").write_text(
+        f"---\nid: {qid}\ntype: question\nstatus: {folder}\n---\n\n"
+        f"## Question\n\nClose or merge?\n\n## Context\n\n\n\n"
+        f"## Default answer\n\nclose\n\n## Answer\n\n{answer}\n\n"
+    )
+
+
+def test_a_question_goes_to_the_store_and_its_blocker_is_kept(tmp_path):
+    sent = []
+    posted = Unsettled(_capture(tmp_path), "Which?").posted(lambda b, q: sent.append(q) or "q-abc")
+    assert sent == ["Which?"] and posted.blocker == "q-abc"
+
+
+def test_no_question_means_nothing_is_posted(tmp_path):
+    def refuse(_b, _q):
+        raise AssertionError("posted without a question")
+
+    assert Unsettled(_capture(tmp_path)).posted(refuse).blocker == ""
+
+
+def test_a_store_that_takes_nothing_leaves_the_question_in_the_notes_only(tmp_path):
+    posted = Unsettled(_capture(tmp_path), "Which?").posted(lambda b, q: None)
+    written = posted.written(TODAY)
+    assert posted.blocker == "" and "blockers:" not in written.text
+    assert f"- Asked {TODAY}: Which?" in written.text and written.fields[SEARCHED] == TODAY
+
+
+def test_a_posted_question_blocks_the_brief_alongside_its_other_questions(tmp_path):
+    written = Unsettled(_blocked_capture(tmp_path, "[q-old]"), "Which?", "q-abc").written(TODAY)
+    assert "blockers: [q-old, q-abc]" in written.text
+    assert f"- Asked {TODAY}: Which?" in written.text and written.fields[SEARCHED] == TODAY
+
+
+def test_a_brief_waiting_on_her_answer_is_not_searched_even_past_the_cooldown(tmp_path):
+    waiting = _blocked_capture(tmp_path, searched="2026-11-01")
+    assert not GATE.needs_search(waiting, TODAY)
+    assert GATE.needs_search(waiting.without_field("blockers"), TODAY)
+
+
+def test_an_answer_is_folded_into_the_notes_and_the_brief_is_searchable_again(tmp_path):
+    _question(tmp_path, "done", "q-x", "Merge it.")
+    folded = answered(_blocked_capture(tmp_path), tmp_path, TODAY)
+    assert folded is not None and f"- Answered {TODAY} (q-x): Merge it." in folded.text
+    assert "blockers:" not in folded.text and SEARCHED not in folded.fields
+    assert GATE.needs_search(folded, TODAY)
+
+
+def test_a_brief_waiting_on_an_open_question_has_nothing_to_fold(tmp_path):
+    _question(tmp_path, "blocked", "q-x")
+    assert answered(_blocked_capture(tmp_path), tmp_path, TODAY) is None
+
+
+def test_a_vanished_question_is_cleared_with_a_note(tmp_path):
+    folded = answered(_blocked_capture(tmp_path), tmp_path, TODAY)
+    assert folded is not None and "q-x disappeared unanswered" in folded.text
+    assert "blockers:" not in folded.text
+
+
+def test_only_the_settled_question_is_cleared(tmp_path):
+    _question(tmp_path, "done", "q-a", "Merge it.")
+    _question(tmp_path, "blocked", "q-b")
+    folded = answered(_blocked_capture(tmp_path, "[q-a, q-b]"), tmp_path, TODAY)
+    assert folded is not None and "blockers: [q-b]" in folded.text
+    assert "(q-a): Merge it." in folded.text and "(q-b)" not in folded.text
+
+
+def test_a_rewrite_is_refused_over_a_brief_changed_since_it_was_read(tmp_path):
+    brief = _blocked_capture(tmp_path)
+    brief.path.parent.mkdir(parents=True)
+    brief.path.write_text(brief.text + "edited\n")
+    assert not rewrite(brief, brief.with_note("- x"), tmp_path)
+    brief.path.write_text(brief.text)
+    assert rewrite(brief, brief.with_note("- x"), tmp_path) and "- x" in brief.path.read_text()
