@@ -1,7 +1,7 @@
 """A queue in a subdirectory of its host repo ships its own paths and nothing else the host holds.
 
-A writer that stages the whole host repo (`git add --all` with no pathspec) pushes the brief together with
-every untracked file around it: worktree gitlinks, prototype folders, a sibling queue's sync lock.
+A land that ships every pending file of the host, rather than the queue's own, pushes the brief together
+with every untracked file around it: worktree gitlinks, prototype folders, a sibling queue's sync lock.
 """
 
 import pathlib
