@@ -1,4 +1,4 @@
-"""drain.py: the inbox drain is counted from git history on known commit dates, and a bad reading is never green."""
+"""drain.py: flow through the queue is counted from git history on known commit dates, and a bad reading is never green."""
 
 import datetime as dt
 import json
@@ -12,8 +12,10 @@ from tests.queue_helpers import brief_text
 from tests.test_git_sync import git
 
 NOW = dt.datetime(2026, 12, 3, 12, 0, tzinfo=dt.timezone.utc)
+UTC = dt.timezone.utc
 HOURS = dt.timedelta(hours=1)
 DAYS = dt.timedelta(days=1)
+FOLDERS = ("inbox", "ready", "in-progress", "blocked", "done", "parked")
 
 
 def _repo(tmp_path):
@@ -21,7 +23,7 @@ def _repo(tmp_path):
     git(tmp_path, "config", "user.email", "drain@example.test")
     git(tmp_path, "config", "user.name", "drain")
     git(tmp_path, "config", "commit.gpgsign", "false")
-    for folder in ("inbox", "ready"):
+    for folder in FOLDERS:
         (tmp_path / folder).mkdir()
         (tmp_path / folder / ".gitkeep").write_text("")
     _commit(tmp_path, NOW - 60 * DAYS, "seed")
@@ -41,15 +43,51 @@ def _commit(repo, when, message="tick"):
     assert done.returncode == 0, done.stderr
 
 
-def _file(repo, bid, when, folder="inbox", created=""):
-    text = brief_text(bid).replace("milestone: \n", f"milestone: \ncreated: {created}\n")
-    (repo / folder / f"{bid}.md").write_text(text)
+def _write(repo, bid, folder, front="", body="## Goal\n\ng\n", created=""):
+    text = brief_text(bid, status=folder, body=body)
+    text = text.replace("milestone: \n", f"milestone: \ncreated: {created}\n")
+    (repo / folder / f"{bid}.md").write_text(text.replace("---\n\n", f"{front}---\n\n", 1))
+
+
+def _file(repo, bid, when, folder="inbox", created="", front="", body="## Goal\n\ng\n"):
+    _write(repo, bid, folder, front, body, created)
     _commit(repo, when, f"file {bid}")
 
 
-def _move(repo, bid, when):
-    git(repo, "mv", f"inbox/{bid}.md", f"ready/{bid}.md")
+def _move(repo, bid, when, src="inbox", dst="ready", front="", body="## Goal\n\ng\n"):
+    """One commit that deletes src/<bid> and adds dst/<bid> with a different status line."""
+    (repo / src / f"{bid}.md").unlink()
+    _write(repo, bid, dst, front, body)
     _commit(repo, when, f"move {bid}")
+
+
+def _delete(repo, bid, when, folder="ready"):
+    (repo / folder / f"{bid}.md").unlink()
+    _commit(repo, when, f"delete {bid}")
+
+
+def _ago(days, hours=0):
+    return NOW - days * DAYS + hours * HOURS
+
+
+def _measure(repo):
+    return drain.measure(repo, NOW, UTC)
+
+
+def _day(result, days_ago):
+    date = (NOW - days_ago * DAYS).date().isoformat()
+    return next(d for d in result.days if d.date == date)
+
+
+def _flagged(result, attribute):
+    return [i for d in result.days for i in getattr(d, attribute)]
+
+
+def _has(result, text):
+    return any(text in p for p in result.problems)
+
+
+# --- the 24 hour counts, as before -------------------------------------------------------------
 
 
 def test_arrivals_and_departures_in_the_last_24_hours_are_counted_and_older_ones_are_not(tmp_path):
@@ -62,7 +100,7 @@ def test_arrivals_and_departures_in_the_last_24_hours_are_counted_and_older_ones
     _file(repo, "gone", NOW - 20 * HOURS)
     _move(repo, "gone", NOW - 10 * HOURS)
 
-    result = drain.measure(repo, NOW)
+    result = _measure(repo)
 
     assert (result.inbox, result.arrived_24h, result.left_24h) == (3, 3, 1)
 
@@ -72,10 +110,9 @@ def test_a_brief_that_arrives_and_leaves_in_the_window_counts_in_both(tmp_path):
     _file(repo, "quick", NOW - 3 * HOURS)
     _move(repo, "quick", NOW - 2 * HOURS)
 
-    result = drain.measure(repo, NOW)
+    result = _measure(repo)
 
     assert (result.inbox, result.arrived_24h, result.left_24h) == (0, 1, 1)
-    assert result.green
 
 
 def test_the_oldest_brief_is_aged_from_its_first_commit_into_inbox_not_its_created_field(tmp_path):
@@ -83,7 +120,7 @@ def test_the_oldest_brief_is_aged_from_its_first_commit_into_inbox_not_its_creat
     _file(repo, "old", NOW - 10 * DAYS, created="2026-12-02")
     _file(repo, "young", NOW - 2 * DAYS, created="2026-10-01")
 
-    assert drain.measure(repo, NOW).oldest_days == 10.0
+    assert _measure(repo).oldest_days == 10.0
 
 
 def test_an_uncommitted_brief_is_aged_from_its_created_field(tmp_path):
@@ -93,45 +130,415 @@ def test_an_uncommitted_brief_is_aged_from_its_created_field(tmp_path):
         brief_text("fresh").replace("milestone: \n", "created: 2026-11-23\n")
     )
 
-    assert drain.measure(repo, NOW).oldest_days == 10.0 + 0.5
+    assert _measure(repo).oldest_days == 10.0 + 0.5
 
 
 def test_an_uncommitted_brief_with_no_created_field_is_warned_about_not_aged(tmp_path, capsys):
     repo = _repo(tmp_path)
     (repo / "inbox" / "bare.md").write_text(brief_text("bare"))
 
-    assert drain.measure(repo, NOW).oldest_days == 0.0
+    assert _measure(repo).oldest_days == 0.0
     assert "bare.md has no commit into inbox/" in capsys.readouterr().err
 
 
-def test_more_arriving_than_leaving_is_a_problem(tmp_path):
+# --- moves are paired within one commit -------------------------------------------------------
+
+
+def test_a_delete_and_an_add_of_one_id_in_one_commit_is_a_move_even_though_the_status_line_changed(
+    tmp_path,
+):
     repo = _repo(tmp_path)
-    _file(repo, "a", NOW - 2 * HOURS)
-    _file(repo, "b", NOW - 1 * HOURS)
-    _move(repo, "a", NOW - HOURS / 2)
+    _file(repo, "a", _ago(2))
+    _move(repo, "a", _ago(2, 1))
 
-    result = drain.measure(repo, NOW)
+    row = _day(_measure(repo), 2)
 
-    assert result.problem == "1 left inbox in 24h but 2 arrived"
+    assert (row.inbox_in, row.inbox_out, row.ready_in) == (1, {"ready": 1}, 1)
 
 
-def test_an_oldest_brief_past_the_limit_is_a_problem_even_when_the_flow_balances(tmp_path):
+def test_an_add_with_no_delete_is_a_filing_and_a_delete_with_no_add_is_a_delete(tmp_path):
+    repo = _repo(tmp_path)
+    _file(repo, "straight-to-ready", _ago(2), folder="ready")
+    _file(repo, "filed-and-binned", _ago(2, 1))
+    _delete(repo, "filed-and-binned", _ago(2, 2), folder="inbox")
+    _file(repo, "straight-to-done", _ago(1), folder="done")
+
+    result = _measure(repo)
+
+    assert (_day(result, 2).ready_in, _day(result, 2).inbox_in) == (1, 1)
+    assert _day(result, 2).inbox_out == {"deleted": 1}
+    assert _day(result, 1).done_in == {"new": 1}
+
+
+def test_today_is_marked_partial_and_the_window_is_the_seven_days_before_it(tmp_path):
+    result = _measure(_repo(tmp_path))
+
+    assert [d.partial for d in result.days] == [False] * 7 + [True]
+    assert (result.days[0].date, result.days[-1].date) == ("2026-11-26", "2026-12-03")
+    assert result.window_days == 7
+
+
+def test_end_of_day_depth_is_rebuilt_backwards_from_the_files_now(tmp_path):
+    repo = _repo(tmp_path)
+    _file(repo, "a", _ago(3))
+    _file(repo, "b", _ago(3, 1))
+    _move(repo, "a", _ago(2))
+    _file(repo, "c", _ago(1))
+    _delete(repo, "b", _ago(0, -2), folder="inbox")
+    (repo / "routed.jsonl").write_text('{"id": "b"}\n')
+
+    result = _measure(repo)
+
+    assert [_day(result, n).inbox_end for n in (4, 3, 2, 1, 0)] == [0, 2, 1, 2, 1]
+    assert [_day(result, n).ready_end for n in (4, 3, 2, 1, 0)] == [0, 0, 1, 1, 1]
+
+
+# --- (a) the inbox ends the day at zero on most days -------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("filed_days_ago", "fires"),
+    [(3, False), (4, True), (6, True)],
+    ids=["above zero on 3", "above zero on 4", "above zero on 6"],
+)
+def test_the_inbox_ending_above_zero_on_more_than_half_the_days_is_a_problem(
+    tmp_path, filed_days_ago, fires
+):
+    repo = _repo(tmp_path)
+    _file(repo, "stuck", _ago(filed_days_ago))
+
+    result = _measure(repo)
+
+    assert result.inbox_zero_days == 7 - filed_days_ago
+    assert _has(result, f"inbox ended above zero on {filed_days_ago} of 7 days") is fires
+
+
+def test_todays_unfinished_inbox_does_not_count_towards_the_zero_days(tmp_path):
+    repo = _repo(tmp_path)
+    _file(repo, "today", _ago(0, -1))
+
+    result = _measure(repo)
+
+    assert result.inbox_zero_days == 7
+    assert not result.problems
+
+
+# --- (b) ready briefs reach done at least as fast as they arrive -------------------------------
+
+
+def _ready_then_done(repo, bid, front="", body="## Goal\n\ng\n", src="ready"):
+    _file(repo, bid, _ago(4), folder=src, front="")
+    _move(repo, bid, _ago(2), src=src, dst="done", front=front, body=body)
+
+
+def test_more_arriving_in_ready_than_reaching_done_is_a_problem(tmp_path):
+    repo = _repo(tmp_path)
+    for bid in ("a", "b"):
+        _file(repo, bid, _ago(4))
+        _move(repo, bid, _ago(3))
+    _move(repo, "a", _ago(2), src="ready", dst="done", front="closed_evidence: o/r#1 merged\n")
+
+    result = _measure(repo)
+
+    assert (result.ready_in_window, result.ready_done_window) == (2, 1)
+    assert _has(result, "ready grew: 2 arrived, 1 reached done in 7 days")
+
+
+def test_as_many_reaching_done_as_arriving_is_not_a_problem(tmp_path):
+    repo = _repo(tmp_path)
+    _file(repo, "a", _ago(4))
+    _move(repo, "a", _ago(3))
+    _move(repo, "a", _ago(2), src="ready", dst="done", front="closed_evidence: o/r#1 merged\n")
+
+    result = _measure(repo)
+
+    assert (result.ready_in_window, result.ready_done_window) == (1, 1)
+    assert not result.problems
+
+
+@pytest.mark.parametrize("src", ["ready", "in-progress", "blocked"])
+def test_a_finished_brief_from_any_working_folder_counts_as_done_throughput(tmp_path, src):
+    repo = _repo(tmp_path)
+    _ready_then_done(repo, "a", front="closed_evidence: o/r#1 merged\n", src=src)
+
+    result = _measure(repo)
+
+    assert (result.ready_done_window, result.ready_closed_other_window) == (1, 0)
+    assert _day(result, 2).done_in == {src: 1}
+
+
+@pytest.mark.parametrize(
+    "front",
+    [
+        "closed_reason: wont-do\n",
+        "closed_reason: superseded\n",
+        "closed_reason: duplicate\n",
+        "superseded_by: another\n",
+    ],
+)
+def test_wont_do_superseded_and_duplicate_closes_are_never_throughput(tmp_path, front):
+    repo = _repo(tmp_path)
+    _file(repo, "a", _ago(4))
+    _move(repo, "a", _ago(3))
+    _move(repo, "a", _ago(2), src="ready", dst="done", front=front)
+
+    result = _measure(repo)
+
+    assert (result.ready_done_window, result.ready_closed_other_window) == (0, 1)
+    assert _has(result, "ready grew: 1 arrived, 0 reached done in 7 days")
+    assert sum(_day(result, 2).done_basis.values()) == 1
+
+
+def test_done_is_split_by_closed_reason_and_a_missing_reason_is_unrecorded_and_still_throughput(
+    tmp_path,
+):
+    repo = _repo(tmp_path)
+    _ready_then_done(repo, "evidenced", front="closed_reason: evidence\n")
+    _ready_then_done(repo, "old", front="")
+    _ready_then_done(repo, "dropped", front="closed_reason: wont-do\n")
+
+    result = _measure(repo)
+
+    assert _day(result, 2).done_basis == {"evidence": 1, "unrecorded": 1, "wont-do": 1}
+    assert (result.ready_done_window, result.ready_closed_other_window) == (2, 1)
+
+
+def test_inbox_to_done_and_new_to_done_are_records_not_throughput(tmp_path):
+    repo = _repo(tmp_path)
+    _file(repo, "from-inbox", _ago(4))
+    _move(repo, "from-inbox", _ago(2), src="inbox", dst="done", front="closed_evidence: x\n")
+    _file(repo, "filed-done", _ago(2), folder="done")
+
+    result = _measure(repo)
+
+    assert (result.ready_done_window, result.ready_closed_other_window) == (0, 0)
+    assert _day(result, 2).done_in == {"inbox": 1, "new": 1}
+    assert not _has(result, "ready grew")
+
+
+def test_a_bounce_back_to_ready_from_in_progress_is_not_a_new_arrival(tmp_path):
+    repo = _repo(tmp_path)
+    _file(repo, "a", _ago(4), folder="in-progress")
+    _move(repo, "a", _ago(2), src="in-progress", dst="ready")
+
+    result = _measure(repo)
+
+    assert result.ready_in_window == 0
+    assert _day(result, 2).ready_end == 1
+
+
+# --- (c) done is not gamed ---------------------------------------------------------------------
+
+PR = "https://github.com/o/r/pull/7"
+
+
+@pytest.mark.parametrize(
+    ("front", "body"),
+    [
+        ("closed_evidence: o/r#7 merged\n", "## Goal\n\ng\n"),
+        ("", f"## Success criteria\n\n- [x] shipped in {PR}\n"),
+        ("", "## Success criteria\n\n- [x] shipped in https://github.com/o/r/commit/abc123\n"),
+        ("", "## Success criteria\n\n- [x] fixed https://github.com/o/r/issues/9\n"),
+        ("", "## Success criteria\n\n- [x] merged as o/r#12\n"),
+        ("", "## Execution log\n\n2026-12-01: shipped as o/r#12.\n"),
+    ],
+    ids=["closed_evidence", "pr url", "commit url", "issue url", "owner/repo#N", "execution log"],
+)
+def test_a_brief_closed_into_done_with_a_reference_is_not_flagged(tmp_path, front, body):
+    repo = _repo(tmp_path)
+    _ready_then_done(repo, "a", front=front, body=body)
+
+    result = _measure(repo)
+
+    assert _flagged(result, "done_without_reference") == []
+    assert not _has(result, "no reference")
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "## Goal\n\ng\n",
+        f"## Context\n\nMotivated by {PR} and o/r#7.\n",
+        f"## Goal\n\nSee {PR}\n",
+    ],
+    ids=["nothing", "context section", "goal section"],
+)
+def test_a_brief_closed_into_done_with_no_reference_in_the_right_sections_is_flagged(
+    tmp_path, body
+):
+    repo = _repo(tmp_path)
+    _ready_then_done(repo, "bare", body=body)
+
+    result = _measure(repo)
+
+    assert _flagged(result, "done_without_reference") == ["bare"]
+    assert _has(result, "1 moved to done with no reference to the work: bare")
+    assert _day(result, 2).done_without_reference == ["bare"]
+
+
+def test_a_supersession_counts_only_when_the_named_brief_exists(tmp_path):
+    repo = _repo(tmp_path)
+    _file(repo, "carrier", _ago(5), folder="parked")
+    _ready_then_done(repo, "real", front="superseded_by: carrier\n")
+    _ready_then_done(repo, "dangling", front="superseded_by: nobody-filed-this\n")
+
+    assert _flagged(_measure(repo), "done_without_reference") == ["dangling"]
+
+
+def test_recorded_facts_evidence_counts_as_a_reference(tmp_path):
+    repo = _repo(tmp_path)
+    _ready_then_done(repo, "shown")
+    (repo / "facts").mkdir()
+    (repo / "facts" / "shown.toml").write_text(
+        'brief = "shown"\n[[evidence]]\nkind = "video"\nlink = "https://example.test/v"\n'
+        'caption = "it works"\naccess = "org"\nrecorded_on = 2026-12-01\n'
+    )
+
+    assert _flagged(_measure(repo), "done_without_reference") == []
+
+
+def test_the_reference_is_read_from_where_the_brief_is_now(tmp_path):
+    repo = _repo(tmp_path)
+    _ready_then_done(repo, "moved-on")
+    _move(repo, "moved-on", _ago(1), src="done", dst="parked", front="closed_evidence: o/r#3\n")
+
+    assert _flagged(_measure(repo), "done_without_reference") == []
+
+
+def test_a_brief_that_vanished_after_moving_to_done_has_no_reference_to_read(tmp_path):
+    repo = _repo(tmp_path)
+    _ready_then_done(repo, "vanished")
+    _delete(repo, "vanished", _ago(1), folder="done")
+
+    assert _flagged(_measure(repo), "done_without_reference") == ["vanished"]
+
+
+def test_more_than_five_unreferenced_briefs_are_summarised_in_the_text_and_listed_in_full_in_days(
+    tmp_path,
+):
+    repo = _repo(tmp_path)
+    ids = [f"b{n}" for n in range(7)]
+    for bid in ids:
+        _ready_then_done(repo, bid)
+
+    result = _measure(repo)
+
+    assert _has(
+        result, "7 moved to done with no reference to the work: b0, b1, b2, b3, b4 (+2 more)"
+    )
+    assert sorted(_day(result, 2).done_without_reference) == ids
+
+
+def test_a_brief_filed_straight_into_done_is_a_record_not_a_close_and_is_not_flagged(tmp_path):
+    repo = _repo(tmp_path)
+    _file(repo, "recorded", _ago(2), folder="done")
+
+    assert _flagged(_measure(repo), "done_without_reference") == []
+
+
+def _deleted(repo, bid="gone", folder="ready"):
+    _file(repo, bid, _ago(4), folder=folder)
+    _delete(repo, bid, _ago(2), folder=folder)
+
+
+@pytest.mark.parametrize("folder", ["inbox", "ready", "in-progress", "blocked", "parked"])
+def test_a_delete_from_an_open_folder_with_no_record_is_flagged(tmp_path, folder):
+    repo = _repo(tmp_path)
+    _deleted(repo, folder=folder)
+
+    result = _measure(repo)
+
+    assert _day(result, 2).deleted_unexplained == ["gone"]
+    assert _has(result, "1 deleted with no routing or closing record: gone")
+
+
+def test_a_delete_from_done_is_not_flagged(tmp_path):
+    repo = _repo(tmp_path)
+    _deleted(repo, folder="done")
+
+    assert _flagged(_measure(repo), "deleted_unexplained") == []
+
+
+@pytest.mark.parametrize("log", ["routed.jsonl", "closed.jsonl"])
+def test_a_delete_named_in_the_routing_or_closing_log_is_explained(tmp_path, log):
+    repo = _repo(tmp_path)
+    _deleted(repo)
+    (repo / log).write_text('{"id": "other"}\nnot json\n{"id": "gone"}\n')
+
+    assert _flagged(_measure(repo), "deleted_unexplained") == []
+
+
+def test_a_delete_of_a_brief_that_exists_in_another_folder_now_is_explained(tmp_path):
+    repo = _repo(tmp_path)
+    _deleted(repo)
+    _file(repo, "gone", _ago(1), folder="done")
+
+    assert _flagged(_measure(repo), "deleted_unexplained") == []
+
+
+def test_a_delete_followed_by_a_later_re_add_is_explained_but_a_second_delete_is_not(tmp_path):
+    repo = _repo(tmp_path)
+    _deleted(repo)
+    _file(repo, "gone", _ago(1, -2), folder="inbox")
+    _delete(repo, "gone", _ago(0, -6), folder="inbox")
+
+    result = _measure(repo)
+
+    assert _day(result, 2).deleted_unexplained == []
+    assert _day(result, 0).deleted_unexplained == ["gone"]
+
+
+# --- the oldest brief --------------------------------------------------------------------------
+
+
+def test_an_oldest_brief_past_the_limit_is_a_problem(tmp_path):
     repo = _repo(tmp_path)
     _file(repo, "stuck", NOW - (drain.MAX_OLDEST_DAYS + 1) * DAYS)
 
-    result = drain.measure(repo, NOW)
+    result = _measure(repo)
 
-    assert (
-        result.problem
-        == f"oldest inbox brief is {drain.MAX_OLDEST_DAYS + 1}.0 days old (limit {drain.MAX_OLDEST_DAYS})"
-    )
+    limit = drain.MAX_OLDEST_DAYS
+    assert f"oldest inbox brief is {limit + 1}.0 days old (limit {limit})" in result.problems
 
 
 def test_an_oldest_brief_at_the_limit_is_not_a_problem(tmp_path):
     repo = _repo(tmp_path)
     _file(repo, "edge", NOW - drain.MAX_OLDEST_DAYS * DAYS)
 
-    assert drain.measure(repo, NOW).problem is None
+    assert not _has(_measure(repo), "oldest inbox brief")
+
+
+# --- what triage did ---------------------------------------------------------------------------
+
+
+def _run_row(at, **counts):
+    return json.dumps({"at": at.isoformat(), "host": "h", **counts})
+
+
+def test_triage_runs_are_summed_over_the_complete_days_of_the_window(tmp_path):
+    repo = _repo(tmp_path)
+    (repo / "maintain").mkdir()
+    rows = [
+        _run_row(_ago(2), promoted_as_filed=3, promoted_enriched=2, questions_asked=1),
+        _run_row(_ago(5), promoted_as_filed=1, promoted_searched=4, search_unsettled=2),
+        _run_row(_ago(0, -1), promoted_as_filed=100),  # today has not ended
+        _run_row(_ago(9), promoted_as_filed=100),  # before the window
+        "not json",
+        json.dumps({"host": "h", "promoted_as_filed": 100}),  # no time
+    ]
+    (repo / "maintain" / "triage-runs.jsonl").write_text("\n".join(rows) + "\n")
+
+    runs = _measure(repo).triage_runs
+
+    assert (runs.runs, runs.promoted_as_filed, runs.promoted_enriched) == (2, 4, 2)
+    assert (runs.promoted_searched, runs.questions_asked, runs.search_unsettled) == (4, 1, 2)
+
+
+def test_no_triage_runs_file_means_no_runs_not_an_error(tmp_path):
+    assert _measure(_repo(tmp_path)).triage_runs.runs == 0
+
+
+# --- the command -------------------------------------------------------------------------------
 
 
 def _run(root, capsys, *flags):
@@ -140,30 +547,74 @@ def _run(root, capsys, *flags):
     return stop.value.code, capsys.readouterr()
 
 
-def test_the_command_exits_0_when_draining_and_prints_the_numbers_as_json(tmp_path, capsys):
+def test_the_command_exits_0_when_nothing_is_wrong_and_prints_every_measure_as_json(
+    tmp_path, capsys
+):
     repo = _repo(tmp_path)
-    _file(repo, "calm", dt.datetime.now(dt.timezone.utc) - 3 * DAYS)
 
     code, out = _run(repo, capsys, "--json")
 
     assert code == 0
-    assert json.loads(out.out) == {
-        "inbox": 1,
-        "oldest_days": pytest.approx(3.0, abs=0.1),
+    data = json.loads(out.out)
+    assert data == {
+        "inbox": 0,
+        "oldest_days": 0.0,
         "arrived_24h": 0,
         "left_24h": 0,
         "problem": None,
+        "problems": [],
+        "window_days": 7,
+        "days": data["days"],
+        "inbox_zero_days": 7,
+        "ready_in_window": 0,
+        "ready_done_window": 0,
+        "ready_closed_other_window": 0,
+        "triage_runs": {
+            "runs": 0,
+            "promoted_as_filed": 0,
+            "promoted_enriched": 0,
+            "promoted_searched": 0,
+            "questions_asked": 0,
+            "search_unsettled": 0,
+        },
+    }
+    assert len(data["days"]) == 8 and data["days"][-1]["partial"] is True
+    assert set(data["days"][0]) == {
+        "date",
+        "inbox_end",
+        "ready_end",
+        "inbox_in",
+        "inbox_out",
+        "ready_in",
+        "done_in",
+        "done_basis",
+        "ready_done",
+        "ready_closed_other",
+        "done_without_reference",
+        "deleted_unexplained",
+        "partial",
     }
 
 
-def test_the_command_exits_1_with_the_problem_when_the_inbox_is_not_draining(tmp_path, capsys):
+def test_the_command_exits_1_with_the_problems_joined_when_the_queue_is_not_flowing(
+    tmp_path, capsys
+):
     repo = _repo(tmp_path)
     _file(repo, "stuck", dt.datetime.now(dt.timezone.utc) - 20 * DAYS)
 
-    code, out = _run(repo, capsys)
+    code, out = _run(repo, capsys, "--json")
 
+    data = json.loads(out.out)
     assert code == 1
-    assert "oldest inbox brief is 20.0 days old" in out.out
+    assert data["problem"] == "; ".join(data["problems"])
+    assert "oldest inbox brief is 20.0 days old" in data["problem"]
+
+
+def test_the_command_prints_a_summary_line_without_json(tmp_path, capsys):
+    code, out = _run(_repo(tmp_path), capsys)
+
+    assert code == 0
+    assert "inbox empty 7/7 days" in out.out and out.out.rstrip().endswith("ok")
 
 
 def test_a_directory_git_cannot_read_exits_2_with_a_message_never_green(tmp_path, capsys):

@@ -73,6 +73,7 @@ from triage_enrich import Fill, PredictFn, claude_predict, claude_search
 from triage_evidence import PrStates, cited_pulls
 from triage_promote import Gate, Promotion, SearchOutcome, Unsettled, promote, record
 from triage_route import Decision, Router, RouterCli, routes_by_project, routes_plan
+from triage_runs import record_run
 from triage_sources import LiveSources
 from triage_unchecked import clear_checked, load_unchecked, repeat_moves
 
@@ -440,6 +441,8 @@ def run(opts: Options) -> Report:
     _alert_and_commit(opts, report, touched, applied, standing)
     _apply_routes(opts, report, routing)
     report.inbox_after, report.ready_after = _count(opts.root, "inbox"), _count(opts.root, "ready")
+    if opts.apply:
+        record_run(opts.root, report)  # drain.py sums these to show what triage did over the week
     return report
 
 
