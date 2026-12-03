@@ -396,5 +396,6 @@ def test_add_task_requirements_flag_covers_the_register(queue, capsys):
 def test_add_task_without_flag_writes_an_empty_requirements_field(queue):
     import add_task
 
-    add_task.main(["--root", str(queue), "--title", "Plain", "--status", "parked"])
+    parked = ["--status", "parked", "--reason", "set aside for the test", "--revisit", "2030-01-01"]
+    add_task.main(["--root", str(queue), "--title", "Plain", *parked])
     assert "requirements: []" in next((queue / "parked").glob("*.md")).read_text()
