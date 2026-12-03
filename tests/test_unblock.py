@@ -286,3 +286,18 @@ def test_a_date_and_an_id_both_have_to_be_met(tmp_path):
         },
     )
     assert unblock.release_unblocked(root, today="2026-06-05") == []
+
+
+def test_a_brief_filed_twice_is_reported_not_silently_skipped(tmp_path, capsys):
+    root = make_queue(
+        tmp_path,
+        {
+            "dep": {"status": "done"},
+            "waiter": {"status": "blocked", "blocked_by": "[dep]"},
+        },
+    )
+    (root / "done" / "waiter.md").write_text(_read(root, "blocked", "waiter"))
+
+    assert unblock.release_unblocked(root, today=TODAY) == []
+
+    assert "more than one state folder" in capsys.readouterr().err

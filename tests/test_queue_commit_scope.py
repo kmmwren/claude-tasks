@@ -9,7 +9,7 @@ import os
 import git_sync
 import pytest
 import transition
-from queue_ambiguity import require_single_queue
+from queue_ambiguity import AmbiguousBriefError, require_single_queue
 
 from tests.queue_helpers import brief_text, make_queue
 from tests.test_git_sync import _landed_files, _nested_queue, git, make_repo
@@ -72,26 +72,49 @@ def _two_queues(tmp_path, monkeypatch):
     return mine, other
 
 
-def test_an_id_filed_in_two_queues_is_an_error_not_a_pick(tmp_path, monkeypatch):
-    mine, other = _two_queues(tmp_path, monkeypatch)
-
-    with pytest.raises(ValueError, match="more than one queue") as raised:
-        require_single_queue("twin", mine)
-
-    assert str(other) in str(raised.value)
-
-
-def test_moving_an_id_filed_in_two_queues_changes_nothing(tmp_path, monkeypatch):
+def test_two_different_queues_may_file_the_same_slug(tmp_path, monkeypatch):
     mine, _ = _two_queues(tmp_path, monkeypatch)
 
-    with pytest.raises(ValueError, match="more than one queue"):
+    transition.move_brief("twin", "parked", mine)
+
+    assert (mine / "parked" / "twin.md").exists()
+
+
+def test_an_id_filed_twice_in_one_queue_is_an_error_not_a_pick(tmp_path):
+    mine = make_queue(tmp_path, {"twin": {"status": "ready"}}, project_name="mine")
+    (mine / "done" / "twin.md").write_text(brief_text("twin", status="done"))
+
+    with pytest.raises(AmbiguousBriefError, match="more than one state folder") as raised:
+        require_single_queue("twin", mine)
+
+    assert "ready" in str(raised.value) and "done" in str(raised.value)
+
+
+def test_moving_an_id_filed_twice_in_one_queue_changes_nothing(tmp_path):
+    mine = make_queue(tmp_path, {"twin": {"status": "ready"}}, project_name="mine")
+    (mine / "done" / "twin.md").write_text(brief_text("twin", status="done"))
+
+    with pytest.raises(AmbiguousBriefError):
         transition.move_brief("twin", "parked", mine)
 
     assert (mine / "ready" / "twin.md").exists()
 
 
-def test_an_id_filed_in_one_queue_passes(tmp_path, monkeypatch):
-    mine, _ = _two_queues(tmp_path, monkeypatch)
-    (mine / "ready" / "solo.md").write_text(brief_text("solo"))
+def test_an_id_filed_once_passes(tmp_path):
+    mine = make_queue(tmp_path, {"solo": {"status": "ready"}}, project_name="mine")
 
     require_single_queue("solo", mine)
+
+
+def test_a_claims_scratch_worktree_of_a_queue_is_not_another_queue(tmp_path, monkeypatch):
+    repo, queue = _nested_queue(tmp_path)
+    (queue / "ready" / "twin.md").write_text(brief_text("twin"))
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "file twin")
+    git(repo, "worktree", "add", "-q", "-b", "scratch", str(tmp_path / "scratch"))
+    scratch_queue = tmp_path / "scratch" / "project" / ".tasks"
+    monkeypatch.setenv("CLAUDE_TASKS_ROOTS", str(queue))
+
+    transition.move_brief("twin", "parked", scratch_queue)
+
+    assert (scratch_queue / "parked" / "twin.md").exists()
