@@ -10,23 +10,31 @@ instead: the fill must cite a live source it found, or be labelled as Claude's d
 none that is invented; no generated field may cite a source that does not resolve, nor the
 brief itself. A fill that fails the gate, or names a blocker, leaves the brief in the inbox; a
 searched brief left there is stamped so it waits a week before the next search, and a question
-the search could not settle is written to its notes.
+the search could not settle is written to its notes and sent to Katherine's question store; the
+brief waits on that question until its answer, or the default that stood, is folded back in.
 
 Stdlib only.
 """
 
 import dataclasses
 import datetime
+import functools
 import pathlib
 from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 
 from _concurrency import atomic_write, require_lock
 from deps import declares_dependencies, parse_list
-from readiness import section
 from transition import BRIEF_DIRS, find_brief, move_brief
 from triage_brief import InboxBrief
 from triage_enrich import DECISION_LABEL, Basis, Fill, PredictFn, apply_fill
+from triage_questions import (
+    Asked,
+    Poster,
+    awaiting_answer,
+    question_blockers,
+    with_blockers,
+)
 from triage_sources import (
     SourceCheck,
     cited_sources,
@@ -37,10 +45,8 @@ from triage_sources import (
 )
 
 SOURCE_LIST_MAX = 5
-NOTES = "Notes / open questions"
 SEARCHED = "searched"
 SEARCH_COOLDOWN = datetime.timedelta(days=7)
-NO_NOTES = frozenset({"", "_none_"})
 
 
 def depends_on_nothing(brief: InboxBrief) -> bool:
@@ -68,14 +74,19 @@ class Unsettled:
 
     brief: InboxBrief
     question: str = ""
+    blocker: str = ""
+
+    def posted(self, post: Poster) -> "Unsettled":
+        """Sent to Katherine's question store, when there is a question and the store takes it."""
+        blocker = post(self.brief, self.question) if self.question else None
+        return dataclasses.replace(self, blocker=blocker or "")
 
     def written(self, today: str) -> InboxBrief:
         stamped = self.brief.with_field(SEARCHED, today)
-        notes = section(self.brief.text, NOTES).strip()
-        if not self.question or self.question in notes:
-            return stamped
-        kept = "" if notes in NO_NOTES else f"{notes}\n"
-        return stamped.with_section(NOTES, f"{kept}- Asked {today}: {self.question}")
+        fresh = self.question and self.question not in self.brief.notes
+        asked = stamped.with_note(f"- Asked {today}: {self.question}") if fresh else stamped
+        waiting = (*question_blockers(asked), self.blocker)
+        return with_blockers(asked, waiting) if self.blocker else asked
 
 
 @dataclasses.dataclass(frozen=True)
@@ -173,8 +184,8 @@ class Gate:
         return _incomplete(brief) and bool(self.live_sources(brief))
 
     def needs_search(self, brief: InboxBrief, today: str) -> bool:
-        """Incomplete, citing nothing live, and not searched within the cooldown."""
-        fresh = not _searched_recently(brief, today)
+        """Incomplete, citing nothing live, not waiting on her answer, nor searched within the cooldown."""
+        fresh = not _searched_recently(brief, today) and not awaiting_answer(brief)
         return _incomplete(brief) and fresh and not self.live_sources(brief)
 
     def enrich_all(
@@ -206,12 +217,27 @@ def already_triaged(brief: InboxBrief, root: pathlib.Path) -> bool:
 
 def record(unsettled: Unsettled, root: pathlib.Path, today: str) -> bool:
     """Stamp the search, and any question, into the brief, unless it changed since it was read."""
-    brief = unsettled.brief
+    return rewrite(unsettled.brief, unsettled.written(today), root)
+
+
+def rewrite(read: InboxBrief, written: InboxBrief, root: pathlib.Path) -> bool:
+    """Write `written` over the brief, unless it changed since it was `read`."""
     with require_lock(root):
-        if not brief.path.exists() or brief.path.read_text() != brief.text:
+        if not read.path.exists() or read.path.read_text() != read.text:
             return False
-        atomic_write(brief.path, unsettled.written(today).text)
+        atomic_write(read.path, written.text)
     return True
+
+
+def answered(brief: InboxBrief, root: pathlib.Path, today: str) -> InboxBrief | None:
+    """The brief with each settled question's answer in its notes and searchable again; None if none settled."""
+    asked = [Asked.read(root, b) for b in question_blockers(brief)]
+    settled = [a for a in asked if a.settled]
+    if not settled:
+        return None
+    noted = functools.reduce(lambda b, a: b.with_note(a.note(today)), settled, brief)
+    waiting = tuple(a.blocker for a in asked if not a.settled)
+    return with_blockers(noted, waiting).without_field(SEARCHED)
 
 
 def promote(p: Promotion, root: pathlib.Path, today: str) -> bool:

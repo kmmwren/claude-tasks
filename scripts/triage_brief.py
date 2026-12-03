@@ -21,6 +21,8 @@ from triage_sources import cited_sources
 
 GENERATED_BY = "inbox-triage"
 UNCHECKED = "unchecked"
+NOTES = "Notes / open questions"
+NO_NOTES = frozenset({"", "_none_"})
 FRONTMATTER = re.compile(r"(---\n)(.*?)(\n---)", re.DOTALL)
 
 
@@ -100,6 +102,17 @@ class InboxBrief:
         )
         text = text if found else self.text.rstrip("\n") + f"\n\n## {name}\n\n{body.strip()}\n"
         return dataclasses.replace(self, text=text).with_field("generated-by", GENERATED_BY)
+
+    @property
+    def notes(self) -> str:
+        return section(self.text, NOTES).strip()
+
+    def with_note(self, line: str) -> "InboxBrief":
+        """This brief with `line` added to its notes, unless they already say it."""
+        if line in self.notes:
+            return self
+        kept = "" if self.notes in NO_NOTES else f"{self.notes}\n"
+        return self.with_section(NOTES, kept + line)
 
 
 def load_folder(root: pathlib.Path, folder: str) -> list[InboxBrief]:

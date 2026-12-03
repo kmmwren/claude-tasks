@@ -549,3 +549,28 @@ def test_search_counts_on_a_dry_run_and_stamps_its_questions_on_apply(tmp_path, 
     # Applying collapses and promotes first, so fewer briefs reach the search than on the dry run.
     assert asked and len(asked) == done.questions_asked == done.search_unsettled
     assert {p.stem for p in asked} <= set(synced[-1])
+
+
+def test_a_question_sent_to_katherine_holds_its_brief_until_her_answer_comes_back(tmp_path, synced):
+    root = make_inbox(tmp_path, QUEUE)
+    question = Fill("", (), "", (), Basis.ASK, "Close or merge? Recommendation: close.")
+    search = lambda batch: {b.id: question for b in batch}  # noqa: E731
+    sent: dict[str, str] = {}
+
+    def ask(brief, _question):
+        blocker = sent.setdefault(brief.id, f"q-{len(sent)}")
+        (root / "blocked" / f"{blocker}.md").write_text("---\nid: x\n---\n\n## Answer\n\n\n")
+        return blocker
+
+    opts = dataclasses.replace(_opts(root, apply=True), search=search, ask=ask)
+    first = triage.run(opts)
+    assert first.questions_posted == len(sent) == first.questions_asked > 0
+    later = dataclasses.replace(opts, today="2026-11-30")
+    assert triage.run(later).search_candidates == 0
+    brief_id, blocker = next(iter(sent.items()))
+    (root / "blocked" / f"{blocker}.md").rename(root / "done" / f"{blocker}.md")
+    (root / "done" / f"{blocker}.md").write_text("---\nid: x\n---\n\n## Answer\n\nclose\n")
+    folded = triage.run(later)
+    text = (root / "inbox" / f"{brief_id}.md").read_text()
+    assert folded.answers_folded == 1 and f"- Answered 2026-11-30 ({blocker}): close" in text
+    assert folded.search_candidates == 1 and brief_id in synced[-1]
