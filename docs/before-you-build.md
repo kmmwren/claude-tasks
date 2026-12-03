@@ -1,3 +1,18 @@
+## 2026-12-03 maintain can run promotion only
+
+Brief: `~/work-tasks/in-progress/project-queue-hygiene-runs-from-maintain.md`.
+
+1. **Outcome check.** With `[maintain] max_claims_per_tick = 0`, one tick runs a due DETERMINISTIC hygiene phase and claims or launches no ready brief. Done when `tests/test_maintain.py` proves it and fails with the config change reverted.
+2. **True constraints.** Nothing counts as working until its outcome is proved (decisions/2026-12-03-queue-pipeline-failure-must-be-loud.md). Inbox to ready routing stays asynchronous (decisions/2026-11-17-capture-stays-fast-hygiene-runs-async.md). Parked automation returns only when used and proved (decisions/2026-12-03-park-unused-launchagents.md). Her words, 2026-12-03: "Stop everything that starts Python", "we don't need to run all of these tests every time", so only the maintain and hygiene test files run.
+3. **Check first.** `test_maintain_state.py` (0 parses, -1 is rejected) and `test_maintain.py` (a tick with 0 claims).
+4. **Already exists.** `MaintainSettings.load`, `_positive` (`maintain_config.py`), `Maintainer._claim_and_run`, and the hygiene phase split. Only the zero bound and an early return in `_work` are new.
+5. **Cheapest experiment.** Set `max_claims = 0` in the test settings and read which phases the tick ran.
+6. **Waiting.** None.
+7. **Interface.** `max_claims_per_tick = 0` is now valid; negative values still warn and take the default. Additive.
+8. **Cost.** A zero-claim tick skips the scan, probes and origin refresh, so it is cheaper than a normal tick.
+9. **Risk.** Low: a queue that never sets 0 behaves as before. The hygiene phases still write to the queue as they already do.
+10. **Capture.** The two tests, and the `drain.py` health number once a queue runs with 0.
+
 ## 2026-12-03 the inbox drain is measured, not assumed
 
 Brief: `~/work-tasks/ready/inbox-backlog-drain-rate-in-work.md`.

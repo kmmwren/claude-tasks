@@ -655,6 +655,20 @@ def test_a_brief_moved_away_mid_scan_is_skipped_and_the_rest_still_run(
     assert maintainer(clone, []).tick().claimed == ("b-good",)
 
 
+def test_a_tick_with_zero_claims_runs_the_due_hygiene_phase_and_claims_nothing(tmp_path):
+    from tests.test_hygiene import A, Runner
+
+    clone = queue_repo(tmp_path)
+    add_brief(clone, "b1", not_before=PAST)
+    settings = settings_for(clone, max_claims=0)
+    runner, spawned = Runner(), []
+    engine = hygiene_engine(clone, runner, A)
+    result = maintainer(clone, spawned, engine=engine, settings=settings).tick()
+    assert result.claimed == () and spawned == [] and runner.calls == ["a.py"]
+    files = origin_files(clone)
+    assert "ready/b1.md" in files and "in-progress/b1.md" not in files
+
+
 def test_the_deterministic_interval_from_the_settings_paces_the_tidy_up(tmp_path):
     from tests.test_hygiene import A, Runner
 

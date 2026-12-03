@@ -231,6 +231,10 @@ class Maintainer:
         ).run(now)
 
     def _work(self, now: dt.datetime) -> TickResult:
+        if self.settings.max_claims == 0:
+            return TickResult(
+                ran=True
+            )  # promotion-only: no scan, probe or missing-launcher warning
         launch = self.launch or _launcher(self.root)
         if launch is None:
             warn(
