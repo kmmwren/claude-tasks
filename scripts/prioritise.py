@@ -54,6 +54,7 @@ from _paths import known_roots, require_queue, resolve_root
 from config import load_config_or_defaults
 from deps import Brief, brief_id, dependency_edges, done_ids, fm, load_queue, read_briefs, unmet
 from fleet_blockers import FleetBlockers
+from milestones import project_order
 from scope import SCOPE_HELP, AllScope, Scope, parse_scope
 from signals import Signal, SignalWeights, Subject
 
@@ -485,6 +486,7 @@ class _RankContext:
     done_ids: set[str]
     inherited: Callable[[str], float]
     fleet: FleetBlockers
+    milestones: dict[str, int]
 
     @classmethod
     def load(
@@ -519,7 +521,14 @@ class _RankContext:
             done_ids(root, known_roots(root)),
             graph.inherited({bid: f.total for bid, f in scored.items()}),
             fleet,
+            project_order(root),
         )
+
+    def milestone_position(self, brief: dict[str, Any]) -> int:
+        """Where the brief's milestone sits in project.toml; unlisted ones last, 0 when none declared."""
+        if not self.milestones:
+            return 0
+        return self.milestones.get((brief.get("milestone", "") or "").strip(), len(self.milestones))
 
     def wsjf(self, bid: str) -> tuple[Factors, float]:
         """The brief's own factors and its score after inheriting from its waiters."""
@@ -552,6 +561,7 @@ def _annotate(f: pathlib.Path, b: dict[str, Any], ctx: _RankContext) -> dict[str
             "_why": why,
             "_unlocks": ctx.unlocks.get(bid, 0),
             "_leverage": int(ctx.depth(bid)),
+            "_milestone_pos": ctx.milestone_position(b),
             "_lead_urgent": lead_time_urgent(b, ctx.today),
             "_blocked": blocked,
             "_unmet": pending,
@@ -611,14 +621,19 @@ def order_lanes(items: list[dict[str, Any]], weights: Weights) -> list[dict[str,
         lane[Lane.FLEET_BLOCKER]
         + lane[Lane.EXPEDITE]
         + lane[Lane.FIXED_DATE]
-        + _interleave(lane[Lane.STANDARD], lane[Lane.CHORE], weights.chore_share)
+        + _interleave(_milestone_first(lane[Lane.STANDARD]), lane[Lane.CHORE], weights.chore_share)
     )
+
+
+def _milestone_first(ordered: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Earlier project milestones ahead of later ones within a lane, each milestone's own order kept."""
+    return sorted(ordered, key=lambda b: b.get("_milestone_pos", 0))
 
 
 def _orders(items: list[dict[str, Any]], weights: Weights) -> dict[Scorer, list[dict[str, Any]]]:
     """Both orderings, each brief stamped with its rank under each."""
     orders = {
-        Scorer.ADDITIVE: _fleet_first(_by("_score_additive", items)),
+        Scorer.ADDITIVE: _fleet_first(_milestone_first(_by("_score_additive", items))),
         Scorer.WSJF: order_lanes(items, weights),
     }
     for scorer, ordered in orders.items():

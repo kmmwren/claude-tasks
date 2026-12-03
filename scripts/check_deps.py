@@ -3,7 +3,8 @@
 check_deps.py — lint a queue's dependency graph. Exit 1 when anything is wrong.
 
 Finds, in one pass:
-  cycle              briefs that wait on each other, directly or through a chain
+  duplicate-frontmatter-key  a brief whose frontmatter declares one key twice (the last value wins)
+  cycle             briefs that wait on each other, directly or through a chain
   dangling           a `blocked_by` / `depends:` id that names no brief, or a `<queue>:<id>` naming an unknown queue or brief
   in-progress-unmet  a brief being worked whose dependencies are not all done (dates included)
   bad-date           a `date:` blocker that is not date:YYYY-MM-DD, so it would never release
@@ -45,6 +46,7 @@ from deps import (
     date_reached,
     dependency_edges,
     done_ids,
+    duplicate_keys,
     load_queue,
     ref_problem,
 )
@@ -157,7 +159,11 @@ def _facts_problems(path: pathlib.Path, known: set[str]) -> list[Problem]:
 def _brief_problems(
     b: Brief, known: set[str], done: set[str], roots: Sequence[pathlib.Path]
 ) -> list[Problem]:
-    out = [Problem("dangling", b.id, d) for d in sorted(b.local_ids - known)]
+    out = [
+        Problem("duplicate-frontmatter-key", b.id, f"`{key}:` on lines {', '.join(map(str, nums))}")
+        for key, nums in duplicate_keys(b.body).items()
+    ]
+    out += [Problem("dangling", b.id, d) for d in sorted(b.local_ids - known)]
     out += [Problem("dangling", b.id, p) for ref in b.remote_refs if (p := ref_problem(ref, roots))]
     out += [Problem("bad-date", b.id, d) for d in b.date_blockers if date_of(d) is None]
     if b.status in ("ready", "in-progress", "parked") and not b.declares_dependencies:

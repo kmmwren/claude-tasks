@@ -348,3 +348,28 @@ def test_a_brief_deleted_from_a_host_checkout_is_a_mirrored_deletion_not_unshipp
     host = host_land.HostQueue.of(queue)
     assert host is not None and host.pending() == ["project/.tasks/ready/waiting.md"]
     assert _unshipped(queue) == []
+
+
+def _write_brief(root, bid, text):
+    (root / "ready" / f"{bid}.md").write_text(text)
+
+
+def test_a_key_declared_twice_is_reported_with_its_line_numbers(tmp_path):
+    root = make_queue(tmp_path, {"a": {}})
+    text = brief_text("a").replace("milestone: \n", "milestone: E2E\nmilestone: inv-m4\n")
+    _write_brief(root, "a", text)
+    [problem] = check_deps.check(root)
+    lines = [n for n, line in enumerate(text.splitlines(), 1) if line.startswith("milestone:")]
+    assert problem == check_deps.Problem(
+        "duplicate-frontmatter-key", "a", f"`milestone:` on lines {lines[0]}, {lines[1]}"
+    )
+
+
+def test_probe_keys_repeat_by_design_and_indented_lines_are_not_keys(tmp_path):
+    root = make_queue(
+        tmp_path,
+        {"a": {"status": "blocked", "blocked_by": "[external:x, external:y]"}},
+    )
+    path = root / "blocked" / "a.md"
+    path.write_text(path.read_text().replace("---\n\n", "notes:\n  - id: 1\n  - id: 2\n---\n\n", 1))
+    assert check_deps.check(root) == []

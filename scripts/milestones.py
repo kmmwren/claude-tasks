@@ -29,7 +29,7 @@ import tomllib
 from collections.abc import Callable, Iterable
 from typing import Any, TypeVar
 
-from _paths import require_queue, resolve_root
+from _paths import require_queue, resolve_root, warn
 from config import load_config
 from deps import Brief, load_queue
 
@@ -98,6 +98,23 @@ def milestone_specs(root: pathlib.Path) -> list[MilestoneSpec] | None:
     if not isinstance(table, dict) or not table:
         raise MilestonesError(f"{path} has no [milestone.<id>] tables")
     return [MilestoneSpec.parse(str(k), v) for k, v in table.items()]
+
+
+def project_order(root: pathlib.Path) -> dict[str, int]:
+    """Milestone id -> position in project.toml's `[[milestones]]`; empty when it declares none.
+
+    An unreadable project.toml warns and counts as declaring none, so ranking never stops on it.
+    """
+    path = root / "project.toml"
+    try:
+        rows = tomllib.loads(path.read_text()).get("milestones", []) if path.is_file() else []
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
+        warn(f"cannot read {path}: {e}; ranking ignores milestone order")
+        return {}
+    if not isinstance(rows, list):
+        return {}
+    ids = [r["id"].strip() for r in rows if isinstance(r, dict) and isinstance(r.get("id"), str)]
+    return {i: n for n, i in reversed(list(enumerate(ids))) if i}
 
 
 def milestone_titles(root: pathlib.Path) -> dict[str, str] | None:

@@ -46,6 +46,24 @@ CONFIRMED_KEY = "blocked_confirmed"
 HUMAN_PROBE = "human"
 
 
+REPEATABLE_KEYS = frozenset({PROBE_KEY, CONFIRMED_KEY})
+_TOP_LEVEL_KEY = re.compile(r"^([A-Za-z_][\w-]*):")
+
+
+def duplicate_keys(text: str) -> dict[str, list[int]]:
+    """Each top-level frontmatter key declared more than once -> its file line numbers, 1-based.
+
+    `fm` keeps the last value of a repeated key, so a duplicate silently overrides the first.
+    The probe and confirmation keys repeat by design and are left out.
+    """
+    m = re.match(r"^---\n(.*?)\n---", text, re.DOTALL)
+    lines: dict[str, list[int]] = {}
+    for number, line in enumerate(m.group(1).splitlines() if m else [], 2):
+        if (key := _TOP_LEVEL_KEY.match(line)) and key.group(1) not in REPEATABLE_KEYS:
+            lines.setdefault(key.group(1), []).append(number)
+    return {k: n for k, n in lines.items() if len(n) > 1}
+
+
 def fm_repeated(text: str) -> dict[str, list[str]]:
     """Every frontmatter key with all its values, in order, for keys that repeat (`blocked_probe:`)."""
     m = re.match(r"^---\n(.*?)\n---", text, re.DOTALL)

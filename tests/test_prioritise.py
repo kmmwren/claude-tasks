@@ -786,3 +786,97 @@ def test_the_queue_order_of_tied_briefs_does_not_depend_on_file_names(tmp_path):
         ],
     )
     assert [b["id"] for b in prioritise.rank(root, today=TODAY)] == ["a", "b", "c"]
+
+
+# ── project milestone order ───────────────────────────────────────────────────
+
+MILESTONES_TOML = 'initiative = "Demo"\n' + "".join(
+    f'[[milestones]]\nid = "{m}"\ntitle = "{m}"\n' for m in ("E2E", "M1")
+)
+
+
+def _in_milestone(bid, milestone, **kw):
+    return _brief(bid, **kw).replace("related: []", f"milestone: {milestone}\nrelated: []")
+
+
+def _unblock_queue(tmp_path):
+    """A parallel brief that unblocks another, and a low-importance E2E brief."""
+    return _queue(
+        tmp_path,
+        [
+            ("ready", "unblocker.md", _in_milestone("unblocker", "parallel", importance="1")),
+            ("ready", "e2e.md", _in_milestone("e2e", "E2E", importance="5")),
+            ("blocked", "waiter.md", _blocked_by_brief("waiter", "[unblocker]")),
+        ],
+    )
+
+
+def test_a_queue_without_milestones_keeps_the_unblock_bonus_order(tmp_path):
+    root = _unblock_queue(tmp_path)
+    for scorer in prioritise.Scorer:
+        ranked = prioritise.rank(root, today=TODAY, scorer=scorer)
+        assert [b["id"] for b in ranked] == ["unblocker", "e2e"]
+
+
+def test_milestone_order_beats_the_unblock_bonus(tmp_path):
+    root = _unblock_queue(tmp_path)
+    (root / "project.toml").write_text(MILESTONES_TOML)
+    for scorer in prioritise.Scorer:
+        ranked = prioritise.rank(root, today=TODAY, scorer=scorer)
+        assert [b["id"] for b in ranked] == ["e2e", "unblocker"]
+
+
+def test_milestones_follow_project_toml_order_and_unknown_ones_come_last(tmp_path):
+    root = _queue(
+        tmp_path,
+        [
+            ("ready", "none.md", _brief("none", importance="1")),
+            ("ready", "stray.md", _in_milestone("stray", "M9", importance="1")),
+            ("ready", "m1.md", _in_milestone("m1", "M1", importance="5")),
+            ("ready", "e2e.md", _in_milestone("e2e", "E2E", importance="5")),
+        ],
+    )
+    (root / "project.toml").write_text(MILESTONES_TOML)
+    assert [b["id"] for b in prioritise.rank(root, today=TODAY)] == ["e2e", "m1", "none", "stray"]
+
+
+def test_the_score_still_orders_briefs_within_a_milestone(tmp_path):
+    root = _queue(
+        tmp_path,
+        [
+            ("ready", "low.md", _in_milestone("low", "E2E", importance="5")),
+            ("ready", "high.md", _in_milestone("high", "E2E", importance="1")),
+        ],
+    )
+    (root / "project.toml").write_text(MILESTONES_TOML)
+    assert [b["id"] for b in prioritise.rank(root, today=TODAY)] == ["high", "low"]
+
+
+def test_an_unreadable_project_toml_warns_and_ranks_without_milestones(tmp_path, capsys):
+    root = _unblock_queue(tmp_path)
+    (root / "project.toml").write_text("[[milestones\n")
+    ranked = prioritise.rank(root, today=TODAY)
+    assert [b["id"] for b in ranked] == ["unblocker", "e2e"]
+    assert "project.toml" in capsys.readouterr().err
+
+
+def test_a_milestones_value_that_is_not_a_list_ranks_without_milestones(tmp_path):
+    root = _unblock_queue(tmp_path)
+    (root / "project.toml").write_text("milestones = 3\n")
+    assert [b["id"] for b in prioritise.rank(root, today=TODAY)] == ["unblocker", "e2e"]
+
+
+def test_an_expedite_brief_in_a_later_milestone_still_leads(tmp_path):
+    urgent = _in_milestone("urgent", "M1", importance="5").replace(
+        "related: []", "cos: expedite\nrelated: []"
+    )
+    root = _queue(
+        tmp_path,
+        [
+            ("ready", "e2e.md", _in_milestone("e2e", "E2E", importance="1")),
+            ("ready", "urgent.md", urgent),
+        ],
+    )
+    (root / "project.toml").write_text(MILESTONES_TOML)
+    ranked = prioritise.rank(root, today=TODAY, scorer=prioritise.Scorer.WSJF)
+    assert [b["id"] for b in ranked] == ["urgent", "e2e"]
