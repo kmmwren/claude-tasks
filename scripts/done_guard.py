@@ -146,8 +146,16 @@ class DoneBackstop:
         return reverted
 
 
-def scope_of(ids: Iterable[str], paths: Sequence[str]) -> Callable[[str], bool]:
-    """Whether a done/ path is part of the commit: a sweep (`.`) takes all, otherwise a named id or path."""
+Scope = Callable[[str], bool]  # whether a queue-relative path is part of a write
+
+
+def everything(_rel: str) -> bool:
+    """The scope of a write that names no limit, such as landing a queue by hand."""
+    return True
+
+
+def scope_of(ids: Iterable[str], paths: Sequence[str]) -> Scope:
+    """Whether a queue path is part of the commit: a sweep (`.`) takes all, otherwise a named id or path."""
     wanted = set(ids)
     sweep = any(p in (".", "") for p in paths)
     return lambda rel: (

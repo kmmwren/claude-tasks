@@ -672,7 +672,7 @@ def _commit_for_push(
     covers write and commit; taking it again would wait on itself.
     """
     if not owns_repo(root):
-        landed = land_host_queue(root, message, lock_held=lock_held)
+        landed = land_host_queue(root, message, scope=scope_of(ids, paths), lock_held=lock_held)
         return SyncResult.HOSTED if landed else SyncResult.DEFERRED
     state = PushState(root)
     with state.writing():

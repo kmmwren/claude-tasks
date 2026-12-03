@@ -20,6 +20,7 @@ DEFAULTS: dict[str, Any] = {
     "domains": [],
     "timezone": "UTC",
     "fleet_blockers_dir": "",  # unset = fleet-blocker lane off
+    "retired_into": "",  # a path to the queue that replaced this one; set = writes are refused
 }
 
 
@@ -45,3 +46,32 @@ def load_config_or_defaults(
         shown = shown_as or pathlib.Path(root) / "tasks.toml"
         warn(f"cannot read {shown} ({e}); using the defaults", reader)
         return dict(DEFAULTS)
+
+
+def _folded_into(cfg: dict[str, Any]) -> str:
+    """Where a folded session queue's briefs went; empty for any other queue."""
+    session = cfg.get("session")
+    if isinstance(session, dict) and session.get("lifecycle") == "folded":
+        return str(session.get("fold_to") or "")
+    return ""
+
+
+def retired_into(root: str | os.PathLike[str]) -> pathlib.Path | None:
+    """The queue that replaced `root`, from `retired_into` or a folded session's `fold_to`; None while it is live."""
+    cfg = load_config_or_defaults(root, "retired")
+    target = cfg["retired_into"] or _folded_into(cfg)
+    if not target:
+        return None
+    return pathlib.Path(
+        os.path.normpath(pathlib.Path(root) / pathlib.Path(str(target)).expanduser())
+    )
+
+
+def require_live(root: pathlib.Path) -> pathlib.Path:
+    """Return `root`, or exit naming the queue that replaced it when it is retired."""
+    successor = retired_into(root)
+    if successor is not None:
+        raise SystemExit(
+            f"{root} is retired; its work now lives in {successor}. Write there (--root {successor})."
+        )
+    return root

@@ -35,7 +35,7 @@ from _default_branch import default_branch
 from _log_conflict import Rebase
 from _paths import PROJECT_MARKER
 from _rescue import Advance, advance_or_rescue
-from done_guard import DoneBackstop
+from done_guard import DoneBackstop, Scope, everything
 
 DEFAULT_MESSAGE = "queue: sync uncommitted briefs"
 WIP_PREFIX = "wip/tasks-"
@@ -117,14 +117,18 @@ class HostQueue:
         }
         return sorted(paths)
 
-    def return_unsettled_done(self, root: pathlib.Path) -> None:
+    def in_scope(self, scope: Scope) -> list[str]:
+        """`pending` less the files the write did not name, which stay as they are."""
+        return [p for p in self.pending() if scope(os.path.relpath(p, self.rel))]
+
+    def return_unsettled_done(self, root: pathlib.Path, scope: Scope = everything) -> None:
         """Send a brief this land would ship into done/ with an open criterion back where it came from."""
-        pending = set(self.pending())
+        pending = set(self.in_scope(scope))
         DoneBackstop(root).run(lambda rel: (self.rel / rel).as_posix() in pending)
 
-    def shippable(self) -> list[str]:
-        """`pending` less the files that carry a credential, which stay local."""
-        pending = self.pending()
+    def shippable(self, scope: Scope = everything) -> list[str]:
+        """The pending files `scope` names, less those that carry a credential, which stay local."""
+        pending = self.in_scope(scope)
         held = [p for p in pending if self._carries_credential(p)]
         if held:  # a count, not names: the paths come from scanning credential-bearing files
             print(
@@ -347,9 +351,16 @@ def _locked(root: pathlib.Path, lock_held: bool) -> contextlib.AbstractContextMa
 
 
 def land_host_queue(
-    root: pathlib.Path, message: str = DEFAULT_MESSAGE, *, lock_held: bool = False
+    root: pathlib.Path,
+    message: str = DEFAULT_MESSAGE,
+    *,
+    scope: Scope = everything,
+    lock_held: bool = False,
 ) -> bool:
-    """Ship the queue's pending files to the host's default branch (its wip branch if refused); True when none is left behind.
+    """Ship the pending files `scope` names to the host's default branch (its wip branch if refused).
+
+    Files outside the scope stay pending on disk for their own writer or the sweep.
+    True when none of the named files is left behind.
 
     False means deferred (no host repo, lock held, or a git step failed) and the files stay on disk.
     `lock_held` means the caller already holds the queue lock, which cannot be taken twice.
@@ -362,8 +373,8 @@ def land_host_queue(
             print("  (host land deferred: lock held; your files are safe on disk.)")
             return False
         try:
-            queue.return_unsettled_done(root)
-            paths = queue.shippable()
+            queue.return_unsettled_done(root, scope)
+            paths = queue.shippable(scope)
             if paths:
                 _ship(queue, paths, message)
         except LandError as e:

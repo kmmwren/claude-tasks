@@ -27,7 +27,9 @@ The single idea that makes this generic: **everything user-specific is a value, 
 - **Engine** (identical for everyone): the lifecycle, the scripts, the skills, the board.
   Shipped in the plugin.
 - **Config** (per user): a `tasks.toml` at the queue root holding the project name, the
-  list of domains, and the timezone. Optional, with sane defaults.
+  list of domains, and the timezone. Optional, with sane defaults. `retired_into = "<path>"` marks a
+  queue replaced by another: `add_task.py` and `transition.py` refuse to write to it and name the
+  successor (a folded session queue counts as retired into its `fold_to`).
 
 The personal instance's tuning (leverage weights, charge model, external routing to other
 task systems, cloud worker) is deliberately **out of v1**. Those become optional add-ons
