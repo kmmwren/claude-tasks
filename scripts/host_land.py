@@ -35,6 +35,7 @@ from _default_branch import default_branch
 from _log_conflict import Rebase
 from _paths import PROJECT_MARKER
 from _rescue import Advance, advance_or_rescue
+from write_scope import Scope
 from done_guard import DoneBackstop
 
 DEFAULT_MESSAGE = "queue: sync uncommitted briefs"
@@ -101,8 +102,8 @@ class HostQueue:
     def branch(self) -> str:
         return f"{WIP_PREFIX}{self.slug}"
 
-    def pending(self) -> list[str]:
-        """Host-relative paths under the queue that the host has not recorded: new, changed or gone."""
+    def pending(self, scope: Scope = Scope()) -> list[str]:
+        """Host-relative paths the scope names that the host has not recorded: new, changed or gone."""
         out = _git(
             self.top,
             "status",
@@ -110,21 +111,21 @@ class HostQueue:
             "-z",
             "--untracked-files=all",
             "--",
-            f":(literal){self.rel.as_posix()}",
+            *scope.pathspecs(pathlib.PurePosixPath(self.rel.as_posix())),
         )
         paths = {
             p for p in _status_paths(out) if not pathlib.PurePath(p).name.startswith(STATE_PREFIX)
         }
         return sorted(paths)
 
-    def return_unsettled_done(self, root: pathlib.Path) -> None:
+    def return_unsettled_done(self, root: pathlib.Path, scope: Scope = Scope()) -> None:
         """Send a brief this land would ship into done/ with an open criterion back where it came from."""
-        pending = set(self.pending())
+        pending = set(self.pending(scope))
         DoneBackstop(root).run(lambda rel: (self.rel / rel).as_posix() in pending)
 
-    def shippable(self) -> list[str]:
+    def shippable(self, scope: Scope = Scope()) -> list[str]:
         """`pending` less the files that carry a credential, which stay local."""
-        pending = self.pending()
+        pending = self.pending(scope)
         held = [p for p in pending if self._carries_credential(p)]
         if held:  # a count, not names: the paths come from scanning credential-bearing files
             print(
@@ -347,9 +348,16 @@ def _locked(root: pathlib.Path, lock_held: bool) -> contextlib.AbstractContextMa
 
 
 def land_host_queue(
-    root: pathlib.Path, message: str = DEFAULT_MESSAGE, *, lock_held: bool = False
+    root: pathlib.Path,
+    message: str = DEFAULT_MESSAGE,
+    *,
+    lock_held: bool = False,
+    scope: Scope = Scope(),
 ) -> bool:
-    """Ship the queue's pending files to the host's default branch (its wip branch if refused); True when none is left behind.
+    """Ship the scope's pending files to the host's default branch (its wip branch if refused); True when none is left behind.
+
+    An empty `scope` is the whole queue (the sweep); a write names its briefs and files, and every other
+    pending file stays on disk for the writer that owns it.
 
     False means deferred (no host repo, lock held, or a git step failed) and the files stay on disk.
     `lock_held` means the caller already holds the queue lock, which cannot be taken twice.
@@ -362,8 +370,8 @@ def land_host_queue(
             print("  (host land deferred: lock held; your files are safe on disk.)")
             return False
         try:
-            queue.return_unsettled_done(root)
-            paths = queue.shippable()
+            queue.return_unsettled_done(root, scope)
+            paths = queue.shippable(scope)
             if paths:
                 _ship(queue, paths, message)
         except LandError as e:

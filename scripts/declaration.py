@@ -16,6 +16,7 @@ import sys
 from _concurrency import atomic_write, repo_lock
 from deps import parse_list
 from git_sync import sync_commit
+from queue_ambiguity import require_single_queue
 from transition import (
     _append_log,
     _check_blockers,
@@ -51,6 +52,7 @@ def declare_brief(
     path = find_brief(brief_id, root)
     if path is None:
         raise ValueError(f"no brief with id {brief_id!r}")
+    require_single_queue(brief_id, root)
     _require_declarable(brief_id, path.parent.name, blocked_by)
     _check_blockers(brief_id, blocked_by, root)
     today = today or datetime.date.today().isoformat()

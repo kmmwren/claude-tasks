@@ -34,6 +34,7 @@ from _push_state import PushState  # noqa: E402
 from _tree_state import TreeState  # noqa: E402
 from done_guard import DoneBackstop, scope_of  # noqa: E402
 from host_land import land_host_queue  # noqa: E402
+from write_scope import Scope  # noqa: E402
 
 
 def _git(root: pathlib.Path, *args: str, **kw: Any) -> "subprocess.CompletedProcess[Any]":
@@ -645,8 +646,42 @@ def _commit_locked(
     _stage_named_briefs(root, ids, refused)
     if paths:
         _git(root, "add", "--all", "--", *paths, *refused)
+    _commit_named(root, message, ids, paths)
+
+
+def _staged(root: pathlib.Path, *pathspecs: str) -> list[str]:
+    out = _git(
+        root,
+        "diff",
+        "--cached",
+        "--name-only",
+        "--no-renames",
+        "-z",
+        "--",
+        *pathspecs,
+        capture_output=True,
+        text=True,
+    ).stdout
+    return _split_z(out)
+
+
+def _commit_named(
+    root: pathlib.Path, message: str, ids: Sequence[str], paths: Sequence[str]
+) -> None:
+    """Commit what the caller named; a path staged by anyone else stays staged and uncommitted, with a warning.
+
+    A plain `git commit` takes the whole index, so a neighbour's `git add` would ride into this commit.
+    """
+    named = [*(_brief_pathspec(i) for i in ids), *paths]
+    mine = _staged(root, *named) if named else []
+    foreign = [p for p in _staged(root) if p not in mine]
+    if foreign:  # a count, not names: they are another writer's files
+        print(f"  (not committed: {len(foreign)} staged path(s) this write did not name; left staged.)")
+        if not mine:
+            return
+    only = ["--", *(f":(literal){p}" for p in mine)] if foreign else []
     # Tolerate "nothing to commit": a concurrent holder may have already swept us in.
-    _git(root, "commit", "-q", "-m", message, capture_output=True, text=True)
+    _git(root, "commit", "-q", "-m", message, *only, capture_output=True, text=True)
 
 
 class SyncResult(enum.Enum):
@@ -672,7 +707,7 @@ def _commit_for_push(
     covers write and commit; taking it again would wait on itself.
     """
     if not owns_repo(root):
-        landed = land_host_queue(root, message, lock_held=lock_held)
+        landed = land_host_queue(root, message, lock_held=lock_held, scope=Scope.of_write(ids, paths))
         return SyncResult.HOSTED if landed else SyncResult.DEFERRED
     state = PushState(root)
     with state.writing():

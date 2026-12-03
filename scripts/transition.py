@@ -72,6 +72,7 @@ from done_guard import UntickedCriteriaError, settle_criteria, unticked_criteria
 from facts import lacks_evidence
 from git_sync import sync_commit
 from picks import note_choice
+from queue_ambiguity import require_single_queue
 from readiness import brief_missing_fields
 from supersession import SUPERSEDED_NOTE, Successors
 
@@ -485,6 +486,7 @@ def move_brief(
     path = find_brief(brief_id, root)
     if path is None:
         raise ValueError(f"no brief with id {brief_id!r}")
+    require_single_queue(brief_id, root)
     # Only a judgement may write `[]`: the blockers resolved, or the caller said "nothing".
     written = (
         blocked_by
