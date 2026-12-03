@@ -19,7 +19,7 @@ from typing import ClassVar
 
 from _concurrency import atomic_write
 from deps import fm
-from exit_basis import PARKED_REASON, has_closing_basis
+from exit_basis import PARKED_REASON, has_closing_basis, is_closed_question
 
 UNTICKED = re.compile(r"^\s*- \[ \].*$", re.M)
 CRITERION = re.compile(r"^\s*- \[[ xX]\]", re.M)
@@ -128,7 +128,8 @@ class DoneRule(ExitRule):
 
     def refusal(self, text: str) -> Refusal | None:
         # A wont-do, superseded or evidence close explains why its criteria stay unticked.
-        if has_closing_basis(fm(text)):
+        fields = fm(text)
+        if has_closing_basis(fields) or is_closed_question(fields):
             return None
         if open_lines := unticked_criteria(text):
             names = "; ".join(ln.strip().removeprefix("- [ ]").strip() for ln in open_lines)

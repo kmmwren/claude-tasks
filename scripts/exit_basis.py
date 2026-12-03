@@ -17,6 +17,9 @@ CRITERIA_BASIS = "criteria"
 # Each pair is dropped when the brief leaves the folder that wrote it, so a reopened brief carries no stale reason.
 LEAVING_DONE = (CLOSED_REASON, CLOSED_EVIDENCE)
 LEAVING_PARKED = (PARKED_REASON, REVISIT)
+# A question brief closes by the store recording its outcome and when, not by ticking criteria.
+QUESTION = "question"
+CLOSED_OUTCOMES = ("answered", "expired", "superseded")
 _ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
@@ -41,3 +44,12 @@ def require_parking(status: str, reason: str | None, revisit: str | None) -> dic
 def has_closing_basis(fields: Mapping[str, str]) -> bool:
     """Whether the frontmatter names a reason for closing that stands without a list of ticked criteria."""
     return fields.get(CLOSED_REASON, "") not in ("", CRITERIA_BASIS)
+
+
+def is_closed_question(fields: Mapping[str, str]) -> bool:
+    """A question the questions store closed: it records the outcome and when, and has no criteria to tick."""
+    return (
+        fields.get("type") == QUESTION
+        and fields.get("outcome") in CLOSED_OUTCOMES
+        and bool(fields.get("answered_at"))
+    )

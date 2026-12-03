@@ -481,3 +481,31 @@ def test_settle_criteria_only_ticks_the_lines_the_predicate_accepts():
     text = "## Success criteria\n\n- [ ] merged\n- [ ] deployed\n"
     ticked = settle_criteria(text, "ev", only=lambda line: "merged" in line)
     assert "- [x] merged (ev)" in ticked and "- [ ] deployed" in ticked
+
+
+def question(outcome: str, answered_at: str) -> str:
+    """A brief as questions_store.to_brief writes it: no Success criteria, the outcome is the record."""
+    return (
+        "---\nid: q-abc\ntitle: q\ncreated: 2026-12-03\nupdated: 2026-12-03\nstatus: done\n"
+        f"type: question\nblocked_by: []\noutcome: {outcome}\nanswered_at: {answered_at}\n---\n\n"
+        "## Question\n\nx\n\n## Answer\n\nDECIDED: (a)\n"
+    )
+
+
+@pytest.mark.parametrize("outcome", ["answered", "expired", "superseded"])
+def test_backstop_keeps_a_question_the_store_closed(tmp_path, outcome):
+    repo = make_repo(tmp_path)
+    (repo / "done" / "q-abc.md").write_text(question(outcome, "2026-12-03T22:11:19Z"))
+
+    assert DoneBackstop(repo).run() == []
+    assert (repo / "done" / "q-abc.md").exists()
+
+
+@pytest.mark.parametrize(("outcome", "answered_at"), [("open", ""), ("answered", "")])
+def test_backstop_returns_a_question_the_store_did_not_close(tmp_path, outcome, answered_at):
+    repo = make_repo(tmp_path)
+    (repo / "done" / "q-abc.md").write_text(question(outcome, answered_at))
+
+    [reverted] = DoneBackstop(repo, today="2026-12-03").run()
+
+    assert reverted.refusal.log == "no success criteria and no closing basis"
