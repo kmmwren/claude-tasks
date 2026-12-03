@@ -6,6 +6,7 @@ import os
 import subprocess
 
 import drain
+import drain_evidence
 import pytest
 
 from tests.queue_helpers import brief_text
@@ -341,8 +342,37 @@ PR = "https://github.com/o/r/pull/7"
         ("", "## Success criteria\n\n- [x] fixed https://github.com/o/r/issues/9\n"),
         ("", "## Success criteria\n\n- [x] merged as o/r#12\n"),
         ("", "## Execution log\n\n2026-12-01: shipped as o/r#12.\n"),
+        ("closed_reason: stale\n", "## Goal\n\ng\n"),
+        ("outcome: answered\n", "## Answer\n\nYes, go ahead.\n"),
+        ("outcome: expired\n", "## Answer\n\nMerge it; that was the default.\n"),
+        ("", "## Log\n\n2026-12-01: done in o/r#12.\n"),
+        ("", "## Resolution\n\nShipped as o/r#12.\n"),
+        ("", "## Outcome\n\nShipped as o/r#12.\n"),
+        ("", "## Done\n\n- shipped as o/r#12.\n"),
+        ("", "## Log\n\nshipped as ppa#5554\n"),
+        ("", "## Log\n\nfixed in c99138c.\n"),
+        ("", "## Log\n\nfixed in claude-tasks@c99138cf1a2b\n"),
+        ("", "## Log\n\nchanged scripts/drain.py to read it.\n"),
     ],
-    ids=["closed_evidence", "pr url", "commit url", "issue url", "owner/repo#N", "execution log"],
+    ids=[
+        "closed_evidence",
+        "pr url",
+        "commit url",
+        "issue url",
+        "owner/repo#N",
+        "execution log",
+        "closed_reason",
+        "question answered",
+        "question expired on a real default",
+        "log section",
+        "resolution section",
+        "outcome section",
+        "done section",
+        "repo#N",
+        "bare sha",
+        "repo@sha",
+        "file path",
+    ],
 )
 def test_a_brief_closed_into_done_with_a_reference_is_not_flagged(tmp_path, front, body):
     repo = _repo(tmp_path)
@@ -360,8 +390,20 @@ def test_a_brief_closed_into_done_with_a_reference_is_not_flagged(tmp_path, fron
         "## Goal\n\ng\n",
         f"## Context\n\nMotivated by {PR} and o/r#7.\n",
         f"## Goal\n\nSee {PR}\n",
+        "## Success criteria\n\n- [x] it works\n- [x] tests pass\n",
+        "## Evidence\n\nscripts/drain.py flagged 457 moves in o/r#12 at c99138c.\n",
+        "## Log\n\nnoted that effaced 20261201 ids and v1.2 need a look.\n",
+        "## Log\n\nsuperseded by nobody-filed-this\n",
     ],
-    ids=["nothing", "context section", "goal section"],
+    ids=[
+        "nothing",
+        "context section",
+        "goal section",
+        "ticked criteria with no cite",
+        "evidence section",
+        "words and numbers that are not shas",
+        "fold naming a brief that does not exist",
+    ],
 )
 def test_a_brief_closed_into_done_with_no_reference_in_the_right_sections_is_flagged(
     tmp_path, body
@@ -374,6 +416,14 @@ def test_a_brief_closed_into_done_with_no_reference_in_the_right_sections_is_fla
     assert _flagged(result, "done_without_reference") == ["bare"]
     assert _has(result, "1 moved to done with no reference to the work: bare")
     assert _day(result, 2).done_without_reference == ["bare"]
+
+
+@pytest.mark.parametrize("label", ["evidence", "criteria", "superseded", "wont-do"])
+def test_a_closed_reason_label_with_nothing_behind_it_is_flagged(tmp_path, label):
+    repo = _repo(tmp_path)
+    _ready_then_done(repo, "bare", front=f"closed_reason: {label}\n", body="## Goal\n\ng\n")
+
+    assert _flagged(_measure(repo), "done_without_reference") == ["bare"]
 
 
 def test_a_supersession_counts_only_when_the_named_brief_exists(tmp_path):
@@ -397,17 +447,36 @@ def test_recorded_facts_evidence_counts_as_a_reference(tmp_path):
     assert _flagged(_measure(repo), "done_without_reference") == []
 
 
-@pytest.mark.parametrize(
-    "body",
-    [
-        "## Success criteria\n\n- [x] one\n- [x] two\n",
-        "## Success criteria\n\n- [X] one\n\n## Execution log\n\nnothing\n",
-    ],
-    ids=["all ticked", "capital X"],
-)
-def test_a_brief_whose_success_criteria_are_all_ticked_is_not_flagged(tmp_path, body):
+@pytest.mark.parametrize("log", ["closed.jsonl", "routed.jsonl"])
+def test_a_done_brief_named_in_the_closing_or_routing_log_is_not_flagged(tmp_path, log):
     repo = _repo(tmp_path)
-    _ready_then_done(repo, "ticked", body=body)
+    _ready_then_done(repo, "logged")
+    _ready_then_done(repo, "unlogged")
+    (repo / log).write_text('{"id": "other"}\nnot json\n{"id": "logged"}\n')
+
+    assert _flagged(_measure(repo), "done_without_reference") == ["unlogged"]
+
+
+@pytest.mark.parametrize(
+    ("phrase", "target_folder"),
+    [
+        ("collapsed into carrier", "parked"),
+        ("Superseded by `carrier`", "inbox"),
+        ("duplicate of carrier.", "done"),
+        ("folded into carrier", "ready"),
+        ("carried to carrier", "blocked"),
+        ("collapsed into other-queue:carrier", None),
+        ("collapsed into carrier", "routed"),
+    ],
+)
+def test_a_fold_phrase_naming_a_brief_that_exists_is_not_flagged(tmp_path, phrase, target_folder):
+    repo = _repo(tmp_path)
+    if target_folder == "routed":
+        (repo / "routed").mkdir()
+        (repo / "routed" / "carrier.md").write_text("pointer\n")
+    elif target_folder:
+        _file(repo, "carrier", _ago(5), folder=target_folder)
+    _ready_then_done(repo, "folded", body=f"## Log\n\n2026-12-01: {phrase}\n")
 
     assert _flagged(_measure(repo), "done_without_reference") == []
 
@@ -429,29 +498,57 @@ def test_criteria_that_are_not_all_ticked_or_are_absent_still_flag_the_brief(tmp
     assert _flagged(_measure(repo), "done_without_reference") == ["unproven"]
 
 
-@pytest.mark.parametrize("outcome", ["answered", "expired"])
-def test_a_question_closed_with_an_outcome_and_answer_time_is_not_flagged(tmp_path, outcome):
+def test_a_question_still_open_in_done_is_flagged(tmp_path):
     repo = _repo(tmp_path)
-    front = f"type: question\noutcome: {outcome}\nanswered_at: 2026-12-01T10:00:00Z\n"
-    _ready_then_done(repo, "q-closed", front=front)
-
-    assert _flagged(_measure(repo), "done_without_reference") == []
-
-
-@pytest.mark.parametrize(
-    "front",
-    [
-        "type: question\noutcome: open\n",
-        "type: question\noutcome: answered\n",
-        "outcome: answered\nanswered_at: 2026-12-01T10:00:00Z\n",
-    ],
-    ids=["open", "no answered_at", "not a question"],
-)
-def test_a_question_still_open_or_unanswered_in_done_is_flagged(tmp_path, front):
-    repo = _repo(tmp_path)
-    _ready_then_done(repo, "q-open", front=front)
+    _ready_then_done(repo, "q-open", front="type: question\noutcome: open\n")
 
     assert _flagged(_measure(repo), "done_without_reference") == ["q-open"]
+
+
+def test_a_fold_phrase_naming_the_brief_itself_is_flagged(tmp_path):
+    repo = _repo(tmp_path)
+    _ready_then_done(repo, "selfish", body="## Log\n\nduplicate of selfish\n")
+
+    assert _flagged(_measure(repo), "done_without_reference") == ["selfish"]
+
+
+def _expired_question(repo, bid, answer):
+    _ready_then_done(
+        repo, bid, front="type: question\noutcome: expired\n", body=f"## Answer\n\n{answer}\n"
+    )
+
+
+def test_a_question_that_expired_on_the_sentinel_default_is_counted_apart_and_not_flagged(tmp_path):
+    repo = _repo(tmp_path)
+    _expired_question(repo, "q-0123456789ab", drain_evidence.NO_DEFAULT)
+    _ready_then_done(repo, "bare")
+
+    result = _measure(repo)
+
+    assert result.questions_expired_unanswered == 1
+    assert _flagged(result, "questions_expired_unanswered") == ["q-0123456789ab"]
+    assert _flagged(result, "done_without_reference") == ["bare"]
+    assert not _has(result, "q-0123456789ab")
+
+
+def test_a_question_that_expired_with_no_answer_text_at_all_is_counted_unanswered(tmp_path):
+    repo = _repo(tmp_path)
+    _ready_then_done(repo, "q-0123456789ab", front="type: question\noutcome: expired\n")
+
+    result = _measure(repo)
+
+    assert result.questions_expired_unanswered == 1
+    assert _flagged(result, "done_without_reference") == []
+
+
+def test_a_question_that_expired_on_a_real_default_is_answered_not_unanswered(tmp_path):
+    repo = _repo(tmp_path)
+    _expired_question(repo, "q-0123456789ab", "Merge it.")
+
+    result = _measure(repo)
+
+    assert result.questions_expired_unanswered == 0
+    assert _flagged(result, "done_without_reference") == []
 
 
 def test_the_reference_is_read_from_where_the_brief_is_now(tmp_path):
@@ -470,9 +567,7 @@ def test_a_brief_that_vanished_after_moving_to_done_has_no_reference_to_read(tmp
     assert _flagged(_measure(repo), "done_without_reference") == ["vanished"]
 
 
-def test_more_than_five_unreferenced_briefs_are_summarised_in_the_text_and_listed_in_full_in_days(
-    tmp_path,
-):
+def test_every_unreferenced_brief_is_listed_in_the_text_and_in_days(tmp_path):
     repo = _repo(tmp_path)
     ids = [f"b{n}" for n in range(7)]
     for bid in ids:
@@ -480,9 +575,7 @@ def test_more_than_five_unreferenced_briefs_are_summarised_in_the_text_and_liste
 
     result = _measure(repo)
 
-    assert _has(
-        result, "7 moved to done with no reference to the work: b0, b1, b2, b3, b4 (+2 more)"
-    )
+    assert _has(result, "7 moved to done with no reference to the work: " + ", ".join(ids))
     assert sorted(_day(result, 2).done_without_reference) == ids
 
 
@@ -543,6 +636,69 @@ def test_a_delete_followed_by_a_later_re_add_is_explained_but_a_second_delete_is
 
     assert _day(result, 2).deleted_unexplained == []
     assert _day(result, 0).deleted_unexplained == ["gone"]
+
+
+def _delete_with(repo, bid, when, message, other, other_text="## Goal\n\nthe survivor\n"):
+    """One commit that deletes ready/<bid> and modifies ready/<other>, as a duplicate merge does."""
+    (repo / "ready" / f"{bid}.md").unlink()
+    if other_text is not None:
+        _write(repo, other, "ready", body=other_text)
+    _commit(repo, when, message)
+
+
+def _merge_setup(repo):
+    _file(repo, "dup", _ago(4), folder="ready")
+    _file(repo, "survivor", _ago(4), folder="ready")
+
+
+def test_a_delete_is_explained_when_the_same_commit_edits_a_brief_that_names_it(tmp_path):
+    repo = _repo(tmp_path)
+    _merge_setup(repo)
+    _delete_with(repo, "dup", _ago(2), "tidy", "survivor", "## Goal\n\nalso covers dup\n")
+
+    assert _flagged(_measure(repo), "deleted_unexplained") == []
+
+
+def test_a_delete_is_explained_when_the_same_commit_adds_a_brief_that_names_it(tmp_path):
+    repo = _repo(tmp_path)
+    _file(repo, "dup", _ago(4), folder="ready")
+    (repo / "ready" / "dup.md").unlink()
+    _write(repo, "merged", "ready", body="## Goal\n\nreplaces dup\n")
+    _commit(repo, _ago(2), "tidy")
+
+    assert _flagged(_measure(repo), "deleted_unexplained") == []
+
+
+def test_a_delete_is_explained_when_the_message_says_merge_and_another_brief_changed(tmp_path):
+    repo = _repo(tmp_path)
+    _merge_setup(repo)
+    _delete_with(repo, "dup", _ago(2), "queue: merge a duplicate", "survivor")
+
+    assert _flagged(_measure(repo), "deleted_unexplained") == []
+
+
+def test_a_delete_is_still_flagged_when_the_other_brief_edited_does_not_name_it(tmp_path):
+    repo = _repo(tmp_path)
+    _merge_setup(repo)
+    _delete_with(repo, "dup", _ago(2), "tidy", "survivor", "## Goal\n\nunrelated edit\n")
+
+    assert _flagged(_measure(repo), "deleted_unexplained") == ["dup"]
+
+
+def test_a_delete_is_still_flagged_when_the_message_says_duplicate_but_no_brief_changed(tmp_path):
+    repo = _repo(tmp_path)
+    _merge_setup(repo)
+    _delete_with(repo, "dup", _ago(2), "remove a duplicate", "survivor", other_text=None)
+
+    assert _flagged(_measure(repo), "deleted_unexplained") == ["dup"]
+
+
+def test_a_brief_whose_id_only_contains_the_deleted_id_does_not_explain_it(tmp_path):
+    repo = _repo(tmp_path)
+    _merge_setup(repo)
+    _delete_with(repo, "dup", _ago(2), "tidy", "survivor", "## Goal\n\nsee dup-two\n")
+
+    assert _flagged(_measure(repo), "deleted_unexplained") == ["dup"]
 
 
 # --- the oldest brief --------------------------------------------------------------------------
@@ -701,6 +857,7 @@ def test_the_command_exits_0_when_nothing_is_wrong_and_prints_every_measure_as_j
         "ready_in_window": 0,
         "ready_done_window": 0,
         "ready_closed_other_window": 0,
+        "questions_expired_unanswered": 0,
         "triage_runs": {
             "runs": 0,
             "promoted_as_filed": 0,
@@ -724,6 +881,7 @@ def test_the_command_exits_0_when_nothing_is_wrong_and_prints_every_measure_as_j
         "ready_done",
         "ready_closed_other",
         "done_without_reference",
+        "questions_expired_unanswered",
         "deleted_unexplained",
         "partial",
     }
@@ -749,6 +907,7 @@ def test_the_command_prints_a_summary_line_without_json(tmp_path, capsys):
     assert code == 0
     assert "inbox empty 7/7 days" in out.out and out.out.rstrip().endswith("ok")
     assert "inbox 0 (0 awaiting an answer)" in out.out
+    assert "0 questions expired unanswered" in out.out
 
 
 def test_a_directory_git_cannot_read_exits_2_with_a_message_never_green(tmp_path, capsys):

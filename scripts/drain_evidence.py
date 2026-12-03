@@ -16,8 +16,9 @@ import re
 
 from _paths import TASK_DIRS, warn
 from deps import fm
-from done_guard import criteria_count, unticked_criteria
+from exit_basis import CLOSED_REASON, CRITERIA_BASIS
 from facts import lacks_evidence
+from readiness import section
 from triage_questions import ANSWERED
 
 LOGS = (
@@ -26,15 +27,30 @@ LOGS = (
 )  # a brief deleted from an open folder is accounted for by either
 UNRECORDED = "unrecorded"
 SUPERSEDED = "superseded"
-QUESTION = "question"
-EXPIRED = "expired"  # a question closed on its default, as against ANSWERED by her
-# Only these two sections can say the work was done; Context may cite the PR that motivated it.
+# Only these sections can say the work was done; Context and Evidence describe the problem.
 _SECTIONS = re.compile(
-    r"^## (?:Success criteria|Execution log)[ \t]*\n(.*?)(?=^## |\Z)", re.M | re.S
+    r"^## (?:Success criteria|Execution log|Log|Resolution|Outcome|Done)[ \t]*\n(.*?)(?=^## |\Z)",
+    re.M | re.S,
 )
 _REFERENCE = re.compile(
     r"https?://github\.com/[\w.-]+/[\w.-]+/(?:pull|commit|issues)/\w+"
-    r"|(?<![\w/.-])[\w.-]+/[\w.-]+#\d+"
+    r"|(?<![\w.-])[\w.-]+#\d+"  # repo#N and owner/repo#N
+    # a commit sha, bare or after repo@; needing a digit and a letter keeps words and numbers out
+    r"|(?<![\w.-])(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}(?![\w-]|\.\w)"
+    r"|(?<![\w/.:-])~?/?[\w.-]+(?:/[\w.-]+)+\.\w{1,5}\b"  # a repo-relative file path
+)
+# A fold names the brief that carries the work: "collapsed into X", "superseded by project:X".
+_FOLD = re.compile(
+    r"(?:collapsed into|superseded by|duplicate of|folded into|carried to)[:\s`'\"*\[(]+"
+    r"(?:([\w-]+):)?([\w-]+)",
+    re.I,
+)
+# These closed_reason labels only name a basis; the evidence, successor or reason they promise is checked apart.
+_LABEL_ONLY = frozenset({"evidence", "superseded", "wont-do", CRITERIA_BASIS})
+EXPIRED = "expired"  # a question closed on its default, as against ANSWERED by her
+# questions_store.NO_DEFAULT: what an expired question holds when it named no default answer.
+NO_DEFAULT = (
+    "No answer yet: do not take the step this asks about; carry on with the rest of the work."
 )
 _ID_TOKEN = re.compile(r"[^\s,\[\]'\"]+")
 
@@ -69,6 +85,7 @@ class Briefs:
         self.root = root
         self._paths = {p.stem: p for folder in TASK_DIRS for p in (root / folder).glob("*.md")}
         self._fields: dict[str, tuple[str, dict[str, str]] | None] = {}
+        self.recorded = recorded_ids(root)
 
     def exists(self, brief_id: str) -> bool:
         return brief_id in self._paths
@@ -96,33 +113,49 @@ class Briefs:
         return SUPERSEDED if fields.get("superseded_by") else UNRECORDED
 
     def has_reference(self, brief_id: str) -> bool:
-        """True when the brief itself points at what was done, or at the brief that carries it."""
+        """True when the brief, or a log about it, points at what was done or at the brief carrying it."""
+        if brief_id in self.recorded:
+            return True
         read = self._read(brief_id)
         if read is None:
             return False
         text, fields = read
+        cited = "\n".join(_SECTIONS.findall(text))
         return bool(
             fields.get("closed_evidence")
+            or fields.get(CLOSED_REASON, "") not in ("", *_LABEL_ONLY)
+            or self._answered(text, fields)
             or self._supersession_exists(brief_id, fields.get("superseded_by", ""))
-            or self._all_criteria_ticked(text)
-            or self._question_closed(fields)
-            or _REFERENCE.search("\n".join(_SECTIONS.findall(text)))
+            or _REFERENCE.search(cited)
+            or self._fold_exists(brief_id, cited)
             or not lacks_evidence(self.root, brief_id)
         )
 
-    @staticmethod
-    def _all_criteria_ticked(text: str) -> bool:
-        """At least one success criterion and none left open: the ticks are the evidence."""
-        return criteria_count(text) > 0 and not unticked_criteria(text)
+    def expired_unanswered(self, brief_id: str) -> bool:
+        """True for a question that ran out with no default answer: no work was claimed, none gamed."""
+        read = self._read(brief_id)
+        return read is not None and read[1].get("outcome") == EXPIRED and _no_answer(read[0])
 
     @staticmethod
-    def _question_closed(fields: dict[str, str]) -> bool:
-        """A question the store closed, answered or expired on its default; an open one has neither."""
-        return (
-            fields.get("type") == QUESTION
-            and fields.get("outcome") in (ANSWERED, EXPIRED)
-            and bool(fields.get("answered_at"))
+    def _answered(text: str, fields: dict[str, str]) -> bool:
+        """An expired question counts as answered only when a real default answer stood."""
+        outcome = fields.get("outcome")
+        return outcome == ANSWERED or (outcome == EXPIRED and not _no_answer(text))
+
+    def _fold_exists(self, brief_id: str, text: str) -> bool:
+        """True when the log names another brief that carries the work (in any queue when `project:`)."""
+        return any(
+            project or (target != brief_id and (target in self._paths or self._routed(target)))
+            for project, target in _FOLD.findall(text)
         )
+
+    def _routed(self, brief_id: str) -> bool:
+        """A routed brief leaves a pointer stub in routed/, which is not a state folder."""
+        return (self.root / "routed" / f"{brief_id}.md").exists()
 
     def _supersession_exists(self, brief_id: str, value: str) -> bool:
         return any(t != brief_id and t in self._paths for t in _ID_TOKEN.findall(value))
+
+
+def _no_answer(text: str) -> bool:
+    return " ".join(section(text, "Answer").split()) in ("", NO_DEFAULT)

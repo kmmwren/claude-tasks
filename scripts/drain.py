@@ -15,6 +15,8 @@ and a third, that neither number is gamed: a brief is not closed into Done, or d
   ready_in_window               briefs that arrived in ready/ (not bounced back from in-progress or blocked)
   ready_done_window             briefs that went from ready, in-progress or blocked to done as finished work
   ready_closed_other_window     the same moves, closed as won't-do, superseded or a duplicate: not throughput
+  questions_expired_unanswered  questions that moved to done by expiring with no default answer: no work claimed,
+                                so counted here and not as a done move without a reference
   triage_runs                   what triage did over the window, from maintain/triage-runs.jsonl: briefs promoted as
                                 filed, enriched or searched, needs_info_to_ready (enriched + searched), questions asked
                                 and searches left unsettled
@@ -41,19 +43,18 @@ import datetime as dt
 import json
 import pathlib
 import re
-import subprocess
 import sys
 from collections.abc import Collection, Iterable, Iterator, Sequence
 
 from _dates import parse_moment
 from _paths import TASK_DIRS, resolve_root, warn
 from deps import fm, parse_list
-from drain_evidence import Briefs, DrainError, recorded_ids
+from drain_evidence import Briefs, DrainError
+from drain_merges import merged_in_commit, run_git
 from triage_runs import RunTotals, totals
 
 MAX_OLDEST_DAYS = 14  # assumed limit, awaiting a ruling: how old the oldest inbox brief may be
 WINDOW_DAYS = 7
-MAX_IDS_SHOWN = 5
 DAY = dt.timedelta(days=1)
 INBOX, READY, DONE = "inbox", "ready", "done"
 OPEN_FOLDERS = tuple(f for f in TASK_DIRS if f != DONE)
@@ -74,6 +75,7 @@ class Move:
     at: dt.datetime
     source: str
     target: str
+    commit: str
 
 
 @dataclasses.dataclass(frozen=True)
@@ -91,6 +93,7 @@ class Day:
     ready_done: int
     ready_closed_other: int
     done_without_reference: list[str]
+    questions_expired_unanswered: list[str]
     deleted_unexplained: list[str]
     partial: bool = False
 
@@ -109,6 +112,7 @@ class Drain:
     ready_in_window: int
     ready_done_window: int
     ready_closed_other_window: int
+    questions_expired_unanswered: int
     triage_runs: RunTotals
 
     @property
@@ -134,27 +138,21 @@ class Drain:
 
 
 def _git_log(root: pathlib.Path, *args: str, paths: Sequence[str] = (INBOX,)) -> list[str]:
-    command = ["git", "-C", str(root), "log", "--no-renames", "--relative", *args, "--", *paths]
-    try:
-        done = subprocess.run(command, capture_output=True, text=True, check=True)
-    except (OSError, subprocess.CalledProcessError) as e:
-        detail = getattr(e, "stderr", "") or str(e)
-        raise DrainError(f"git log failed in {root}: {detail.strip()}") from e
-    return done.stdout.splitlines()
+    return run_git(root, "log", "--no-renames", "--relative", *args, "--", *paths).splitlines()
 
 
 def _moment(epoch: str) -> dt.datetime:
     return dt.datetime.fromtimestamp(int(epoch), dt.timezone.utc)
 
 
-def _pair(at: dt.datetime, entries: Iterable[tuple[str, str, str]]) -> Iterator[Move]:
+def _pair(at: dt.datetime, sha: str, entries: Iterable[tuple[str, str, str]]) -> Iterator[Move]:
     """The moves of one commit: its deletes and adds of one id are a move, alone a delete or a filing."""
     gone = {brief: folder for status, folder, brief in entries if status == "D"}
     added = {brief: folder for status, folder, brief in entries if status == "A"}
     for brief in sorted(gone.keys() | added.keys()):
         source, target = gone.get(brief, NEW), added.get(brief, DELETED)
         if source != target:
-            yield Move(brief, at, source, target)
+            yield Move(brief, at, source, target, sha)
 
 
 def _entry(line: str) -> tuple[str, str, str] | None:
@@ -172,16 +170,17 @@ def _moves(root: pathlib.Path, since: dt.datetime) -> list[Move]:
         root,
         f"--since={int(since.timestamp())}",
         "--name-status",
-        f"--format={_COMMIT}%ct",
+        f"--format={_COMMIT}%ct %H",
         paths=TASK_DIRS,
     )
-    commits: list[tuple[dt.datetime, list[tuple[str, str, str]]]] = []
+    commits: list[tuple[dt.datetime, str, list[tuple[str, str, str]]]] = []
     for line in lines:
         if line.startswith(_COMMIT):
-            commits.append((_moment(line[1:]), []))
+            epoch, _, sha = line[1:].partition(" ")
+            commits.append((_moment(epoch), sha, []))
         elif (entry := _entry(line)) and commits:
-            commits[-1][1].append(entry)
-    return [m for at, entries in reversed(commits) for m in _pair(at, entries)]
+            commits[-1][2].append(entry)
+    return [m for at, sha, entries in reversed(commits) for m in _pair(at, sha, entries)]
 
 
 def _first_filed(root: pathlib.Path) -> dict[str, dt.datetime]:
@@ -239,19 +238,18 @@ def _oldest_days(root: pathlib.Path, briefs: Iterable[pathlib.Path], now: dt.dat
 # --- one day ----------------------------------------------------------------------------------
 
 
-def _unexplained_deletes(
-    moves: Sequence[Move], briefs: Briefs, recorded: Collection[str]
-) -> set[Move]:
-    """Deletes from an open folder that no log, no folder now and no later re-filing accounts for."""
+def _unexplained_deletes(moves: Sequence[Move], briefs: Briefs) -> set[Move]:
+    """Deletes from an open folder that no log, folder now, re-filing or same-commit merge accounts for."""
     refiled = {m.brief: i for i, m in enumerate(moves) if m.target != DELETED}
     return {
         m
         for i, m in enumerate(moves)
         if m.target == DELETED
         and m.source in OPEN_FOLDERS
-        and m.brief not in recorded
+        and m.brief not in briefs.recorded
         and not briefs.exists(m.brief)
         and refiled.get(m.brief, -1) < i
+        and not merged_in_commit(briefs.root, m.commit, m.brief)
     }
 
 
@@ -274,6 +272,8 @@ def _day(
     into_done = [m for m in moves if m.target == DONE]
     basis = {m.brief: briefs.basis(m.brief) for m in into_done}
     finished = [m for m in into_done if m.source in FINISHABLE]
+    closed = [m for m in into_done if m.source in OPEN_FOLDERS]
+    unanswered = _ids(m for m in closed if briefs.expired_unanswered(m.brief))
     return Day(
         date=date.isoformat(),
         inbox_end=depth[INBOX],
@@ -286,8 +286,9 @@ def _day(
         ready_done=sum(basis[m.brief] not in NOT_THROUGHPUT for m in finished),
         ready_closed_other=sum(basis[m.brief] in NOT_THROUGHPUT for m in finished),
         done_without_reference=_ids(
-            m for m in into_done if m.source in OPEN_FOLDERS and not briefs.has_reference(m.brief)
+            m for m in closed if m.brief not in unanswered and not briefs.has_reference(m.brief)
         ),
+        questions_expired_unanswered=unanswered,
         deleted_unexplained=_ids(m for m in moves if m in bad),
     )
 
@@ -303,7 +304,7 @@ def _days(
     by_date = collections.defaultdict(list)
     for m in moves:
         by_date[m.at.astimezone(tz).date()].append(m)
-    bad = _unexplained_deletes(moves, briefs, recorded_ids(root)) if moves else set()
+    bad = _unexplained_deletes(moves, briefs)
     depth = {f: sum(1 for _ in (root / f).glob("*.md")) for f in (INBOX, READY)}
     rows: list[Day] = []
     for date in reversed(dates):
@@ -315,11 +316,6 @@ def _days(
 
 
 # --- problems ---------------------------------------------------------------------------------
-
-
-def _listed(ids: Sequence[str]) -> str:
-    more = f" (+{len(ids) - MAX_IDS_SHOWN} more)" if len(ids) > MAX_IDS_SHOWN else ""
-    return ", ".join(ids[:MAX_IDS_SHOWN]) + more
 
 
 def _problems(
@@ -339,11 +335,11 @@ def _problems(
         found.append(f"oldest inbox brief is {oldest_days} days old (limit {MAX_OLDEST_DAYS})")
     if unreferenced:
         found.append(
-            f"{len(unreferenced)} moved to done with no reference to the work: {_listed(unreferenced)}"
+            f"{len(unreferenced)} moved to done with no reference to the work: {', '.join(unreferenced)}"
         )
     if unexplained:
         found.append(
-            f"{len(unexplained)} deleted with no routing or closing record: {_listed(unexplained)}"
+            f"{len(unexplained)} deleted with no routing or closing record: {', '.join(unexplained)}"
         )
     return found
 
@@ -387,6 +383,7 @@ def measure(
         ready_in_window=sum(d.ready_in for d in complete),
         ready_done_window=sum(d.ready_done for d in complete),
         ready_closed_other_window=sum(d.ready_closed_other for d in complete),
+        questions_expired_unanswered=len(_ids_of(rows, "questions_expired_unanswered")),
         triage_runs=totals(root, {dt.date.fromisoformat(d.date) for d in complete}, tz),
     )
 
@@ -395,7 +392,8 @@ def _summary(r: Drain) -> str:
     return (
         f"inbox {r.inbox} ({r.awaiting_answer} awaiting an answer), oldest {r.oldest_days} days, arrived {r.arrived_24h}, left {r.left_24h} (24h); "
         f"inbox empty {r.inbox_zero_days}/{r.window_days} days, ready +{r.ready_in_window} "
-        f"done {r.ready_done_window} (closed other {r.ready_closed_other_window}): {r.problem or 'ok'}"
+        f"done {r.ready_done_window} (closed other {r.ready_closed_other_window}), "
+        f"{r.questions_expired_unanswered} questions expired unanswered: {r.problem or 'ok'}"
     )
 
 
