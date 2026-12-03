@@ -63,12 +63,21 @@ class Gate:
             "Context", f"{brief.context}\n\nSources cited in this brief: {listing}"
         )
 
+    def shortfalls(self, candidate: InboxBrief, original: InboxBrief) -> list[str]:
+        """Why `candidate` fails the gate; empty when it passes."""
+        found = [f"missing {', '.join(candidate.missing)}"] if candidate.missing else []
+        if not depends_on_nothing(candidate):
+            found.append("blocked_by not declared empty")
+        if not grounded(candidate.context, original.text, self.exists):
+            found.append("context cites no live source")
+        return found
+
+    def unready(self, brief: InboxBrief) -> list[str]:
+        """Why `brief` would not promote as filed."""
+        return self.shortfalls(self.with_cited_context(brief), brief)
+
     def passes(self, candidate: InboxBrief, original: InboxBrief) -> bool:
-        return (
-            not candidate.missing
-            and depends_on_nothing(candidate)
-            and grounded(candidate.context, original.text, self.exists)
-        )
+        return not self.shortfalls(candidate, original)
 
     def _promotion(
         self, original: InboxBrief, candidate: InboxBrief, reason: str

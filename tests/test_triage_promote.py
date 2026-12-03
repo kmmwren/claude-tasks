@@ -20,6 +20,16 @@ def test_a_complete_brief_citing_a_live_source_promotes_as_filed(tmp_path):
     assert GATE.as_filed(_brief(tmp_path, context="Per o/r#2.", **READY)).reason == "ready as filed"
 
 
+def test_the_gate_names_what_a_brief_lacks(tmp_path):
+    stub = _brief(tmp_path, context="Per o/r#9.")
+    assert GATE.unready(stub) == [
+        f"missing {', '.join(stub.missing)}",
+        "blocked_by not declared empty",
+        "context cites no live source",
+    ]
+    assert GATE.unready(_brief(tmp_path, context="Per o/r#2.", **READY)) == []
+
+
 def test_a_complete_brief_citing_only_a_dead_source_stays(tmp_path):
     assert GATE.as_filed(_brief(tmp_path, context="Per o/r#9.", **READY)) is None
 

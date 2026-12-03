@@ -32,6 +32,7 @@ class AlertReason(enum.StrEnum):
     STALE = "stale needs-info"
     DROP = "model-suggested drop"
     UNCLOSABLE = "close refused"
+    TOOLING_DEFECT = "queue-tooling defect unworked"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -113,12 +114,12 @@ class AlertLedger:
         self.raised = kept
 
 
-def alert_text(alerts: Sequence[Alert], stale_days: int) -> str:
+def alert_text(alerts: Sequence[Alert], quiet_days: int) -> str:
     """One message for the whole run: a count, then each brief by reason with its id and title."""
     lines = [
         f"Tell Katherine, she decides (she may be away, so keep it on the ledger until she answers): "
         f"inbox triage found {len(alerts)} briefs that need her call. Each is left where it is; "
-        f"none was moved. Raised again after {stale_days} more days."
+        f"none was moved. Raised again after {quiet_days} more days."
     ]
     for reason in AlertReason:
         group = [a for a in alerts if a.reason is reason]

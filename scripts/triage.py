@@ -69,6 +69,7 @@ from triage_close import (
 )
 from triage_collapse import Collapse, apply_collapse, plan_collapses
 from triage_declare import declare_empty
+from triage_defects import aged_defects, escalate
 from triage_enrich import Fill, PredictFn, claude_predict
 from triage_evidence import PrStates, cited_pulls
 from triage_promote import Gate, Promotion, promote
@@ -99,6 +100,7 @@ class Report:
     closed: dict[str, int] = dataclasses.field(default_factory=dict)
     alerts: list[Alert] = dataclasses.field(default_factory=list)
     alerts_held: int = 0
+    escalated: list[str] = dataclasses.field(default_factory=list)
     alerts_delivered: bool = False
     alert_notice: str = ""
     routes: list[Decision] = dataclasses.field(default_factory=list)
@@ -239,11 +241,11 @@ def _alert(opts: Options, report: Report, flagged: Sequence[Alert]) -> bool:
     """Raise one alert for the flagged briefs not alerted lately; True when the ledger was written."""
     today = datetime.date.fromisoformat(opts.today)
     ledger = AlertLedger(opts.root)
-    due, held = ledger.due(flagged, today, opts.rules.stale_days)
+    due, held = ledger.due(flagged, today, opts.rules.alert_quiet_days)
     report.alerts, report.alerts_held = due, len(held)
     if not (opts.apply and due):
         return False
-    report.alerts_delivered = opts.notify(alert_text(due, opts.rules.stale_days))
+    report.alerts_delivered = opts.notify(alert_text(due, opts.rules.alert_quiet_days))
     if not report.alerts_delivered:
         report.alert_notice = undelivered_text(due)
         return False
@@ -355,6 +357,20 @@ def _check_ready(opts: Options, report: Report, planned: Sequence[Move]) -> list
     return cleared
 
 
+def _escalate(opts: Options, report: Report, skip: Collection[str]) -> None:
+    """Raise the aged tooling-defect briefs to importance 1 before the promotion pass reads them."""
+    today = datetime.date.fromisoformat(opts.today)
+    defects = aged_defects(load_inbox(opts.root), opts.rules, today)
+    report.escalated = escalate(defects, opts.root, opts.apply, skip)
+
+
+def _defect_alerts(opts: Options, standing: Standing) -> list[Alert]:
+    """Alerts for the aged defects the readiness gate left in the inbox, each saying why."""
+    today = datetime.date.fromisoformat(opts.today)
+    waiting = [b for i, b in standing.inbox.items() if i not in standing.promoted]
+    return [d.alert(opts.gate) for d in aged_defects(waiting, opts.rules, today)]
+
+
 def _alert_and_commit(
     opts: Options,
     report: Report,
@@ -364,7 +380,7 @@ def _alert_and_commit(
 ) -> None:
     today = datetime.date.fromisoformat(opts.today)
     flagged = verdict_alerts(standing.verdicts, standing.inbox, opts.rules, today)
-    flagged += refusal_alerts(applied.refused)
+    flagged += [*refusal_alerts(applied.refused), *_defect_alerts(opts, standing)]
     alerted = _alert(opts, report, flagged)
     report.committed = (bool(touched) or alerted) and (
         sync_commit(
@@ -386,6 +402,8 @@ def run(opts: Options) -> Report:
     touched, retired = _collapse(opts, report)
     touched += _declare(opts, report)
     finished = _evidence(opts, retired)
+    _escalate(opts, report, {*retired, *(m.brief_id for m in finished)})
+    touched += report.escalated
     standing = _classify_and_promote(opts, report, log, retired, finished)
     touched += standing.promoted
     dupe_moves = verdict_moves(standing.verdicts, standing.inbox, standing.dupes)

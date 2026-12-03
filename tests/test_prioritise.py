@@ -10,6 +10,7 @@ import datetime
 
 import init_queue
 import prioritise
+import pytest
 from config import load_config
 
 TODAY = datetime.date(2026, 6, 2)
@@ -546,6 +547,27 @@ def test_lane_comes_from_the_cos_field_or_tag():
     assert prioritise.declared_lane({"cos": "whenever"}) is prioritise.Lane.STANDARD
 
 
+def test_a_queue_tooling_defect_tag_declares_the_expedite_lane():
+    tagged = {"tags": f"[{prioritise.DEFECT_TAG}]"}
+    assert prioritise.declared_lane(tagged) is prioritise.Lane.EXPEDITE
+    assert prioritise.declared_lane({**tagged, "cos": "chore"}) is prioritise.Lane.CHORE
+    assert prioritise.declared_lane({"tags": "[feature]"}) is prioritise.Lane.STANDARD
+
+
+def test_the_tag_to_lane_map_comes_from_priority_settings():
+    w = prioritise.Weights.from_priority(
+        {"lane_tags": {"hotfix": "chore", prioritise.DEFECT_TAG: "standard"}}
+    )
+    assert prioritise.declared_lane({"tags": "[hotfix]"}, w) is prioritise.Lane.CHORE
+    defect = {"tags": f"[{prioritise.DEFECT_TAG}]"}
+    assert prioritise.declared_lane(defect, w) is prioritise.Lane.STANDARD
+
+
+def test_a_tag_cannot_map_to_the_derived_fleet_blocker_lane():
+    with pytest.raises(ValueError, match="lane_tags"):
+        prioritise.Weights.from_priority({"lane_tags": {"x": "fleet-blocker"}})
+
+
 def test_fixed_date_lane_waits_until_the_due_date_is_near():
     near = {"cos": "fixed-date", "due": "2026-06-05"}
     far = {"cos": "fixed-date", "due": "2026-08-01"}
@@ -864,6 +886,21 @@ def test_a_milestones_value_that_is_not_a_list_ranks_without_milestones(tmp_path
     root = _unblock_queue(tmp_path)
     (root / "project.toml").write_text("milestones = 3\n")
     assert [b["id"] for b in prioritise.rank(root, today=TODAY)] == ["unblocker", "e2e"]
+
+
+def test_a_tooling_defect_outranks_milestone_feature_work(tmp_path):
+    defect = _brief("defect", importance="5", tags=f"[{prioritise.DEFECT_TAG}]")
+    root = _queue(
+        tmp_path,
+        [
+            ("ready", "e2e.md", _in_milestone("e2e", "E2E", importance="1")),
+            ("ready", "defect.md", defect),
+        ],
+    )
+    (root / "project.toml").write_text(MILESTONES_TOML)
+    ranked = prioritise.rank(root, today=TODAY, scorer=prioritise.Scorer.WSJF)
+    assert [b["id"] for b in ranked] == ["defect", "e2e"]
+    assert ranked[0]["_lane"] is prioritise.Lane.EXPEDITE
 
 
 def test_an_expedite_brief_in_a_later_milestone_still_leads(tmp_path):

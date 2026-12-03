@@ -31,6 +31,8 @@ from triage_evidence import PrStates, closing_evidence
 MOVE_LOG = "closed.jsonl"
 STALE_DAYS = 21
 MAX_MOVES = 200
+DEFECT_DAYS = 2
+ALERT_QUIET_DAYS = 21
 DONE = "done"
 REOPENED_FIELD = "reopened"
 CLOSED_REASON = "closed_reason"
@@ -113,6 +115,8 @@ class MoveRecord:
 class CloseRules:
     stale_days: int = STALE_DAYS
     max_moves: int = MAX_MOVES
+    defect_days: int = DEFECT_DAYS
+    alert_quiet_days: int = ALERT_QUIET_DAYS
 
     @classmethod
     def load(cls, root: pathlib.Path) -> "CloseRules":
@@ -122,6 +126,8 @@ class CloseRules:
         return cls(
             _whole(configured.get("stale_days"), STALE_DAYS, 1),
             _whole(configured.get("max_moves"), MAX_MOVES, 0),
+            _whole(configured.get("defect_days"), DEFECT_DAYS, 0),
+            _whole(configured.get("alert_quiet_days"), ALERT_QUIET_DAYS, 0),
         )
 
 

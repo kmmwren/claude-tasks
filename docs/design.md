@@ -209,8 +209,13 @@ duplicates, close, alert, commit.
   appended to the survivor under `## Merged from <id>`, then moved to `done/` with `duplicate_of`.
   A survivor that is closed or claimed takes no merge, so the duplicate stays put.
 - **Judgement alerts.** A needs-info brief untouched past `stale_days` (21) and a model-called `drop`
-  raise one aggregated alert per run, repeated no sooner than `stale_days` later. The brief does not
+  raise one aggregated alert per run, repeated no sooner than `alert_quiet_days` (21) later. The brief does not
   move. Nothing is parked or closed on a timer or on a model's say-so.
+- **Aged tooling defects.** An unclaimed inbox brief tagged `queue-tooling-defect` and filed more than
+  `defect_days` (2) ago is raised to importance 1 before the promotion pass, so it moves to ready through
+  the same readiness gate as any brief. One that fails the gate stays in the inbox and is alerted with
+  what it lacks. In `prioritise.py` the tag maps to the expedite lane (`lane_tags`), so a defect in the
+  queue tooling outranks milestone feature work.
 - **Refusals alert.** A close refused because criteria are unticked, or not carried by the survivor,
   raises an `UNCLOSABLE` alert; a duplicate's merge already made is kept.
 - **Undo.** Every close is a row in `closed.jsonl`; `triage.py reopen <id>` puts the brief back and

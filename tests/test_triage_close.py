@@ -90,6 +90,18 @@ def test_rules_come_from_the_triage_table(tmp_path):
     assert CloseRules.load(tmp_path) == CloseRules(7, 50)
 
 
+def test_the_alert_quiet_period_and_defect_threshold_come_from_the_triage_table(tmp_path):
+    (tmp_path / "tasks.toml").write_text("[triage]\nalert_quiet_days = 3\ndefect_days = 5\n")
+    rules = CloseRules.load(tmp_path)
+    assert (rules.alert_quiet_days, rules.defect_days, rules.stale_days) == (3, 5, 21)
+
+
+@pytest.mark.parametrize("raw", ['"x"', "true", "-1"])
+def test_a_malformed_alert_quiet_period_falls_back_to_its_default(tmp_path, raw):
+    (tmp_path / "tasks.toml").write_text(f"[triage]\nalert_quiet_days = {raw}\n")
+    assert CloseRules.load(tmp_path).alert_quiet_days == CloseRules().alert_quiet_days == 21
+
+
 def test_zero_max_moves_switches_closing_off(tmp_path):
     (tmp_path / "tasks.toml").write_text("[triage]\nmax_moves = 0\n")
     assert CloseRules.load(tmp_path).max_moves == 0

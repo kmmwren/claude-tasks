@@ -10,6 +10,7 @@ from class_log import Correction
 from git_sync import SyncResult
 from headless import ScriptLaunch
 from triage_classify import Call
+from triage_close import CloseRules
 from triage_enrich import Fill
 
 from tests.queue_helpers import inbox_text, installed_launcher, make_inbox
@@ -371,6 +372,23 @@ def test_a_flag_is_raised_again_after_stale_days_more(tmp_path, committed):
     triage.run(_judged_opts(root, classify, bell))
     later = dataclasses.replace(_judged_opts(root, classify, bell), today="2026-12-03")
     assert len(triage.run(later).alerts) == 2 and len(bell.texts) == 2
+
+
+@pytest.mark.parametrize(
+    ("today", "rules", "raised_again"),
+    [
+        ("2026-12-03", CloseRules(stale_days=21, alert_quiet_days=60), 0),
+        ("2026-11-14", CloseRules(stale_days=21, alert_quiet_days=1), 2),
+    ],
+    ids=["a-long-quiet-period-holds-past-stale-days", "a-short-one-repeats-inside-stale-days"],
+)
+def test_the_quiet_period_is_alert_quiet_days_not_stale_days(
+    tmp_path, committed, today, rules, raised_again
+):
+    root, classify = _judged_queue(tmp_path)
+    triage.run(_judged_opts(root, classify, Bell()))
+    later = dataclasses.replace(_judged_opts(root, classify, Bell()), today=today, rules=rules)
+    assert len(triage.run(later).alerts) == raised_again
 
 
 def test_an_alert_that_was_not_delivered_is_not_recorded_so_the_next_run_retries(

@@ -65,6 +65,7 @@ UNLOCK_WEIGHT = 150
 INDEX_DIRS = ("ready", "in-progress", "blocked", "parked", "done")
 LIVE_DIRS = ("ready", "in-progress", "blocked")
 DEFAULT_IMPORTANCE = 3
+DEFECT_TAG = "queue-tooling-defect"
 
 PRIORITY_DEFAULTS: dict[str, Any] = {
     "scorer": "additive",
@@ -81,6 +82,7 @@ PRIORITY_DEFAULTS: dict[str, Any] = {
     "fixed_date_horizon_days": 7,
     "human_tags": ["tier:human"],
     "tag_weights": {},
+    "lane_tags": {DEFECT_TAG: "expedite"},
     "signals": {
         Signal.MULTIPLIER.value: {"tags": ["multiplier", "tax", "fleet"]},
         Signal.SHIPS_PR.value: {"tags": ["tier:quick", "tier:smoke", "pr"], "fields": ["pr"]},
@@ -162,6 +164,7 @@ class Weights:
     fixed_date_horizon_days: int
     human_tags: frozenset[str]
     tags: dict[str, int]
+    lane_tags: dict[str, Lane]
     signals: SignalWeights
 
     @classmethod
@@ -182,6 +185,7 @@ class Weights:
             fixed_date_horizon_days=int(p["fixed_date_horizon_days"]),
             human_tags=frozenset(p["human_tags"]),
             tags=dict(p["tag_weights"]),
+            lane_tags={str(t): Lane(v) for t, v in p["lane_tags"].items()},
             signals=SignalWeights.from_tables(p["signals"], p["scope_weights"]),
         )
 
@@ -206,6 +210,8 @@ class Weights:
     def __post_init__(self) -> None:
         if min(self.job_size.values()) <= 0:
             raise ValueError(f"job_size values must be positive: {self.job_size}")
+        if undeclarable := set(self.lane_tags.values()) - set(DECLARABLE_LANES):
+            raise ValueError(f"lane_tags cannot name {sorted(lane.value for lane in undeclarable)}")
 
     def size(self, effort: str) -> float:
         return self.job_size.get(effort, self.job_size[""])
@@ -445,16 +451,21 @@ def is_blocked(brief: dict[str, Any], done_ids: set[str]) -> tuple[bool, list[st
     return bool(pending), pending
 
 
-def declared_lane(brief: dict[str, Any]) -> Lane:
+def declared_lane(brief: dict[str, Any], weights: Weights = DEFAULT_WEIGHTS) -> Lane:
+    """The `cos:` lane; with none, the lane a tag maps to in `weights.lane_tags`; else standard."""
     raw = (brief.get("cos", "") or "").strip() or next(
         (t[4:] for t in sorted(_parse_tags(brief)) if t.startswith("cos:")), ""
     )
-    return next((lane for lane in DECLARABLE_LANES if lane.value == raw), Lane.STANDARD)
+    tagged = next(
+        (weights.lane_tags[t] for t in sorted(_parse_tags(brief)) if t in weights.lane_tags), None
+    )
+    named = next((lane for lane in DECLARABLE_LANES if lane.value == raw), Lane.STANDARD)
+    return named if raw or tagged is None else tagged
 
 
 def lane_of(brief: dict[str, Any], today: datetime.date, weights: Weights) -> Lane:
     """The declared lane; a fixed-date brief stays standard until its due date is near."""
-    lane = declared_lane(brief)
+    lane = declared_lane(brief, weights)
     days = days_until_due(brief, today)
     near = days is not None and days <= weights.fixed_date_horizon_days
     return Lane.STANDARD if lane is Lane.FIXED_DATE and not near else lane

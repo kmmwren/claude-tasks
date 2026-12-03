@@ -418,13 +418,15 @@ timezone = "UTC"
 [triage]                    # optional; what the scheduled inbox triage may move out of the queue
 stale_days = 21             # a needs-info inbox brief idle longer than this raises an alert
 max_moves = 200             # most briefs one run closes; 0 turns closing off
+defect_days = 2             # an inbox brief tagged queue-tooling-defect older than this is raised to importance 1, then promoted if it passes the gate, else alerted
+alert_quiet_days = 21       # an alerted brief is not alerted again for this many days
 ```
 
 Triage moves briefs, never deletes them. A brief whose own evidence says it is finished (every referenced
 PR merged or closed and named as the deliverable, or every success criterion ticked) goes to `done/` with
 `closed_reason` set, and so does a duplicate once its body is appended to the surviving brief. Judgement
 never moves a brief: a stale needs-info brief or a model-called drop stays put and is raised in one
-aggregated alert per run, then again only after `stale_days` more. Each move is one line in `closed.jsonl`
+aggregated alert per run, then again only after `alert_quiet_days` more. A brief tagged `queue-tooling-defect` ranks in the expedite lane (`[priority.lane_tags]` maps other tags to lanes; an explicit `cos:` wins). Each move is one line in `closed.jsonl`
 in the queue, and `python3 scripts/triage.py reopen <id>` puts the brief back in its folder, clears its closing fields and
 marks it `reopened` so triage leaves it alone.
 `python3 scripts/triage.py promote --dry-run` prints the planned moves and alerts without writing anything.
