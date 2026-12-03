@@ -17,6 +17,7 @@ from triage_enrich import (
     parse_fills,
     render_prompt,
 )
+from triage_events import parse_event
 
 from tests.queue_helpers import inbox_text
 
@@ -138,3 +139,45 @@ def test_a_searched_context_is_added_beside_the_filed_one(brief):
     assert "See o/r#2." in searched.context and "Found in o/r#1." in searched.context
     filled = apply_fill(brief, Fill("G", ("C",), "Found in o/r#1.", ()))
     assert "Found in o/r#1." not in filled.context
+
+
+def _waiting_item(wait):
+    item = dict(
+        id="b", goal="G", criteria=["C"], context="Waits on o/r#7.", blocked_by=["external:x"]
+    )
+    return item | {"basis": "waiting", "question": "", "wait": wait}
+
+
+def test_a_waiting_fill_carries_the_typed_event_and_its_blocker_not_the_models_list():
+    wait = {"kind": "pr", "repo": "o/r", "number": 7}
+    fill = parse_fills({"briefs": [_waiting_item(wait)]}, {"b"})["b"]
+    assert fill.basis is Basis.WAITING and fill.event == parse_event(wait)
+    assert fill.blocked_by == ("pr:o/r#7",)
+
+
+@pytest.mark.parametrize(
+    "wait",
+    [
+        {"kind": "pr", "repo": "x; rm -rf ~", "number": 7},
+        {"kind": "none"},
+        {"kind": "date", "on": "soon"},
+        "o/r#7",
+    ],
+)
+def test_a_waiting_fill_with_a_bad_event_is_unsettled_with_a_warning(wait, capsys):
+    fill = parse_fills({"briefs": [_waiting_item(wait)]}, {"b"})["b"]
+    assert fill.basis is Basis.ASK and fill.event is None and fill.question == ""
+    assert "no valid event" in capsys.readouterr().err
+
+
+def test_the_search_schema_and_prompt_offer_waiting_and_the_typed_event():
+    item = SEARCH_SCHEMA["properties"]["briefs"]["items"]
+    assert "waiting" in item["properties"]["basis"]["enum"] and "wait" in item["required"]
+    assert set(item["properties"]["wait"]["properties"]["kind"]["enum"]) == {
+        "none",
+        "pr",
+        "date",
+        "brief",
+    }
+    prompt = " ".join(SEARCH_INSTRUCTIONS.split())
+    assert 'basis "waiting"' in prompt and "never a command" in prompt

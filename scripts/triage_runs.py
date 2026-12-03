@@ -2,8 +2,8 @@
 triage_runs: one line per applied triage run, so drain.py can say what triage did over several days.
 
 `maintain/triage-runs.jsonl` in the queue root is append-only: {at, host, <the counts>}. The counts
-are the ones that say how a brief got into ready (as filed, enriched, searched) and what it cost the
-owner (questions asked, searches left unsettled). Stdlib only.
+are the ones that say how a brief got into ready (as filed, enriched, searched), how many went to
+blocked/ to wait for an event, and what it cost the owner (questions asked, searches left unsettled). Stdlib only.
 """
 
 import _compat  # noqa: F401  - version guard; must run before the imports and annotations below
@@ -26,6 +26,7 @@ COUNTS = (
     "promoted_as_filed",
     "promoted_enriched",
     "promoted_searched",
+    "moved_waiting",
     "questions_asked",
     "search_unsettled",
 )
@@ -35,6 +36,7 @@ class Counted(Protocol):
     promoted_as_filed: int
     promoted_enriched: int
     promoted_searched: int
+    moved_waiting: int
     questions_asked: int
     search_unsettled: int
 
@@ -47,6 +49,7 @@ class RunTotals:
     promoted_as_filed: int = 0
     promoted_enriched: int = 0
     promoted_searched: int = 0
+    moved_waiting: int = 0
     questions_asked: int = 0
     search_unsettled: int = 0
 

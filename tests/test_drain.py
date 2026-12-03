@@ -773,7 +773,9 @@ def test_triage_runs_are_summed_over_the_complete_days_of_the_window(tmp_path):
     (repo / "maintain").mkdir()
     rows = [
         _run_row(_ago(2), promoted_as_filed=3, promoted_enriched=2, questions_asked=1),
-        _run_row(_ago(5), promoted_as_filed=1, promoted_searched=4, search_unsettled=2),
+        _run_row(
+            _ago(5), promoted_as_filed=1, promoted_searched=4, search_unsettled=2, moved_waiting=3
+        ),
         _run_row(_ago(0, -1), promoted_as_filed=100),  # today has not ended
         _run_row(_ago(9), promoted_as_filed=100),  # before the window
         "not json",
@@ -785,6 +787,7 @@ def test_triage_runs_are_summed_over_the_complete_days_of_the_window(tmp_path):
 
     assert (runs.runs, runs.promoted_as_filed, runs.promoted_enriched) == (2, 4, 2)
     assert (runs.promoted_searched, runs.questions_asked, runs.search_unsettled) == (4, 1, 2)
+    assert runs.moved_waiting == 3
 
 
 def _recorded_totals(tmp_path, **counts):
@@ -863,6 +866,7 @@ def test_the_command_exits_0_when_nothing_is_wrong_and_prints_every_measure_as_j
             "promoted_as_filed": 0,
             "promoted_enriched": 0,
             "promoted_searched": 0,
+            "moved_waiting": 0,
             "questions_asked": 0,
             "search_unsettled": 0,
             "needs_info_to_ready": 0,

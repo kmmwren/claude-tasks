@@ -13,6 +13,9 @@ A brief depends on other briefs through three frontmatter spellings, all of whic
 An `external:<reason>` entry is a blocker no brief can complete (a login, a decision, a
 vendor). It never resolves by itself; `unblock.py resolve` clears it explicitly.
 
+A `pr:owner/repo#N` entry waits for that pull request to merge: unmet until `unblock.py` reads it as
+merged (a closed, unmerged or unreadable one stays unmet), so no command is ever run to check it.
+
 A `date:YYYY-MM-DD` entry means "leave this until that day": unmet before the day and met on it,
 so the daily release sweep returns the brief to ready/ like any other finished dependency.
 """
@@ -24,6 +27,7 @@ import re
 from collections.abc import Iterator, Sequence
 
 from _paths import CONFIG_FILE, PROJECT_MARKER, TASK_DIRS, strip_comment, warn
+from pr_wait import is_pr_wait
 
 EXTERNAL_PREFIX = "external:"
 BRIEF_DIRS = tuple(d for d in TASK_DIRS if d != "inbox")
@@ -157,7 +161,7 @@ class QueueRef:
     @classmethod
     def parse(cls, item: str) -> "QueueRef | None":
         """The reference an item spells, None for a plain id, an `external:` reason or a PR hold."""
-        if is_external(item) or is_date(item) or is_pr_hold(item):
+        if is_external(item) or is_date(item) or is_pr_wait(item) or is_pr_hold(item):
             return None
         queue, sep, bid = item.rpartition(QUALIFIER)
         return cls(queue, bid) if sep and queue and bid else None
@@ -253,10 +257,17 @@ class Brief:
         return [b for b in self.blocked_by if is_date(b)]
 
     @property
+    def pr_waits(self) -> list[str]:
+        """The `pr:` entries of `blocked_by`, spelled as `done_ids` reports them once merged."""
+        return [b for b in self.blocked_by if is_pr_wait(b)]
+
+    @property
     def declared_ids(self) -> set[str]:
         """Ids this brief names as dependencies in the strict forms (blocked_by, depends:)."""
         return {
-            b for b in self.blocked_by if not (is_external(b) or is_date(b) or is_pr_hold(b))
+            b
+            for b in self.blocked_by
+            if not (is_external(b) or is_date(b) or is_pr_wait(b) or is_pr_hold(b))
         } | self.depends_tags
 
     @property
@@ -344,9 +355,12 @@ def _done_elsewhere(ref: QueueRef, roots: Sequence[pathlib.Path]) -> bool:
 
 
 def unmet(brief: Brief, done_ids: set[str], today: datetime.date | None = None) -> list[str]:
-    """Dependencies that block `brief`: external reasons always, ids until done, dates until reached."""
+    """Dependencies that block `brief`: external reasons always, ids and PRs until done, dates until reached.
+
+    `done_ids` holds the `pr:` entries already read as merged; nothing here asks GitHub.
+    """
     day = today or datetime.date.today()
-    ids = brief.declared_ids | brief.legacy_tokens
+    ids = brief.declared_ids | brief.legacy_tokens | set(brief.pr_waits)
     dates = {d for d in brief.date_blockers if not date_reached(d, day)}
     return sorted({d for d in ids if d not in done_ids} | set(brief.external_blockers) | dates)
 

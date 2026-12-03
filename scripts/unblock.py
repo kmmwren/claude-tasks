@@ -3,7 +3,8 @@
 unblock.py — return blocked briefs to ready/ once everything they waited for is done.
 
 A brief in blocked/ lists what it waits for in `blocked_by:`. When every entry is a brief
-that is now `done` (and no `external:` entry remains), the brief goes back to ready/ with
+that is now `done`, a `date:` that has arrived or a `pr:owner/repo#N` that has merged (and no
+`external:` entry remains), the brief goes back to ready/ with
 `blocked_by` cleared and a log line naming what cleared it. Several becoming runnable at
 once are released in priority order (the same score prioritise.py ranks by), so the order
 they land in ready/ is the order to work them.
@@ -32,17 +33,45 @@ from _concurrency import atomic_write, repo_lock
 from _paths import known_roots, require_queue, resolve_root
 from deps import EXTERNAL_PREFIX, Brief, awaits_release, done_ids, fm, load_queue, unmet
 from git_sync import sync_commit
+from pr_wait import PrWait
 from prioritise import index_queue, score
 from transition import _append_log, drop_blocker_lines, find_brief, move_brief, set_field
+from triage_evidence import PrStates
+from triage_sources import PrState, PrStateCheck, pr_state
+
+
+def merged_prs(queue: Sequence[Brief], check: PrStateCheck = pr_state) -> set[str]:
+    """The `pr:` blockers of blocked briefs that GitHub reports merged, each read once.
+
+    A closed, unmerged or unreadable pull request is left out, so its brief stays blocked.
+    """
+    waits = {
+        wait
+        for b in queue
+        if b.status == "blocked"
+        for item in b.pr_waits
+        if (wait := PrWait.parse(item))
+    }
+    return {str(w) for w in waits if check(w.repo, w.number) is PrState.MERGED}
+
+
+def satisfied(
+    root: pathlib.Path, queue: Sequence[Brief], roots: Sequence[pathlib.Path], check: PrStateCheck
+) -> set[str]:
+    """Every blocker entry that is met: done briefs, the done ones in other queues, merged PRs."""
+    return done_ids(root, roots) | merged_prs(queue, check)
 
 
 def releasable(
-    root: pathlib.Path, today: datetime.date | None = None, roots: Sequence[pathlib.Path] = ()
+    root: pathlib.Path,
+    today: datetime.date | None = None,
+    roots: Sequence[pathlib.Path] = (),
+    check: PrStateCheck = pr_state,
 ) -> list[Brief]:
     """Blocked briefs whose every blocker is satisfied, highest priority first."""
     today = today or datetime.date.today()
     queue = load_queue(root)
-    done = done_ids(root, roots)
+    done = satisfied(root, queue, roots, check)
     _, unlocks = index_queue(root)
     ready = [b for b in queue if b.status == "blocked" and awaits_release(b, done, today)]
     ready.sort(key=lambda b: (-score(b.fields, today, unlocks=unlocks.get(b.id, 0)), b.id))
@@ -54,14 +83,16 @@ def release_unblocked(
     today: str | None = None,
     dry_run: bool = False,
     roots: Sequence[pathlib.Path] = (),
+    check: PrStateCheck = pr_state,
 ) -> list[str]:
     """Move every releasable brief to ready/; return their ids in release (priority) order.
 
-    `roots` are the queues a `<queue>:<id>` blocker may name.
+    `roots` are the queues a `<queue>:<id>` blocker may name; `check` reads a `pr:` blocker's state.
     """
     day = datetime.date.fromisoformat(today) if today else None
+    check = PrStates(check)  # one read per PR, however many briefs wait on it
     released: list[str] = []
-    for brief in releasable(root, day, roots):
+    for brief in releasable(root, day, roots, check):
         if not dry_run:
             try:
                 move_brief(
@@ -70,7 +101,7 @@ def release_unblocked(
                     root,
                     today=today,
                     log=f"unblocked: {', '.join(brief.blocked_by) or 'dependencies'} done",
-                    only_if=partial(_still_releasable, root, brief.id, roots, day),
+                    only_if=partial(_still_releasable, root, brief.id, roots, day, check),
                 )
             except ValueError:
                 continue  # another actor released or moved it first
@@ -83,10 +114,11 @@ def _still_releasable(
     brief_id: str,
     roots: Sequence[pathlib.Path],
     today: datetime.date | None = None,
+    check: PrStateCheck = pr_state,
 ) -> bool:
     """Fresh read, meant to run under the queue lock: still blocked, every wait satisfied."""
     queue = load_queue(root)
-    done = done_ids(root, roots)
+    done = satisfied(root, queue, roots, check)
     return any(
         b.id == brief_id and b.status == "blocked" and awaits_release(b, done, today) for b in queue
     )

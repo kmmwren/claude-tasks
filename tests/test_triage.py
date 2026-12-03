@@ -1,6 +1,7 @@
 """Tests for triage.py: the dry-run and apply passes over a whole inbox."""
 
 import dataclasses
+import datetime
 import json
 import subprocess
 
@@ -9,8 +10,11 @@ import triage
 from class_log import Correction
 from git_sync import SyncResult
 from headless import ScriptLaunch
+from pr_wait import PrWait
 from triage_classify import Call
 from triage_enrich import Basis, Fill
+from triage_events import PrMerged, World
+from triage_sources import PrState
 
 from tests.queue_helpers import inbox_text, installed_launcher, make_inbox
 
@@ -576,3 +580,64 @@ def test_a_question_sent_to_katherine_holds_its_brief_until_her_answer_comes_bac
     text = (root / "inbox" / f"{brief_id}.md").read_text()
     assert folded.answers_folded == 1 and f"- Answered 2026-11-30 ({blocker}): close" in text
     assert folded.search_candidates == 1 and brief_id in synced[-1]
+
+
+def _waiting_opts(root, apply, states):
+    world = World(root, datetime.date(2026, 12, 3), lambda repo, n: states.get((repo, n)))
+    gate = triage.Gate(LIVE, world)
+    waits = Fill("Wire it.", ("It is wired.",), "See o/r#1; once o/r#7 merges.", ())
+    waits = dataclasses.replace(
+        waits, basis=Basis.WAITING, event=PrMerged(PrWait("o/r", 7)), blocked_by=("pr:o/r#7",)
+    )
+    base = triage.Options(
+        root, apply, gate, None, 5, 1, None, "2026-12-03", search=lambda b: {x.id: waits for x in b}
+    )
+    return base
+
+
+def _waiting_root(tmp_path):
+    cap = inbox_text("cap", title="Wire it", context="Once o/r#7 merges.")
+    return make_inbox(tmp_path, {"cap": cap})
+
+
+def test_a_brief_waiting_on_a_pr_leaves_the_inbox_for_blocked_and_is_counted(tmp_path, monkeypatch):
+    messages = []
+    monkeypatch.setattr(
+        triage,
+        "sync_commit",
+        lambda msg, root, ids, paths=(): (
+            messages.append((msg, sorted(ids))) or SyncResult.COMMITTED
+        ),
+    )
+    root = _waiting_root(tmp_path)
+    report = triage.run(_waiting_opts(root, True, {("o/r", 7): PrState.OPEN}))
+    text = (root / "blocked" / "cap.md").read_text()
+    assert "blocked_by: [pr:o/r#7]" in text and not (root / "inbox" / "cap.md").exists()
+    assert (report.moved_waiting, report.promoted_searched, report.ready_after) == (1, 0, 0)
+    assert ", wait 1," in messages[-1][0] and "cap" in messages[-1][1]
+
+
+def test_a_dry_run_counts_a_waiting_brief_and_moves_nothing(tmp_path, synced):
+    root = _waiting_root(tmp_path)
+    report = triage.run(_waiting_opts(root, False, {("o/r", 7): PrState.OPEN}))
+    assert report.moved_waiting == 1 and (root / "inbox" / "cap.md").exists()
+    assert not (root / "blocked" / "cap.md").exists()
+
+
+def test_a_waiting_brief_whose_pr_cannot_be_read_stays_in_the_inbox(tmp_path, synced, capsys):
+    root = _waiting_root(tmp_path)
+    report = triage.run(_waiting_opts(root, True, {}))
+    assert report.moved_waiting == 0 and report.search_unsettled == 1
+    assert (root / "inbox" / "cap.md").exists() and "not vouched for" in capsys.readouterr().err
+
+
+def test_a_waiting_brief_comes_back_out_when_its_pr_merges(tmp_path, synced):
+    import unblock
+
+    root = _waiting_root(tmp_path)
+    triage.run(_waiting_opts(root, True, {("o/r", 7): PrState.OPEN}))
+    still = lambda repo, n: PrState.OPEN  # noqa: E731
+    assert unblock.release_unblocked(root, today="2026-12-04", check=still) == []
+    merged = lambda repo, n: PrState.MERGED  # noqa: E731
+    assert unblock.release_unblocked(root, today="2026-12-05", check=merged) == ["cap"]
+    assert (root / "ready" / "cap.md").exists()

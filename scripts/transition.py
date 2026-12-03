@@ -31,6 +31,8 @@ Usage:
   python scripts/transition.py move <brief-id> in-progress --log "ESCALATED — needs a login"
   # "leave it until 1 December" is a dependency on the day, released by unblock.py on it
   python scripts/transition.py move <brief-id> blocked --blocked-by date:2026-12-01
+  # "once that PR merges" is a dependency on the PR, released by unblock.py when GitHub says MERGED
+  python scripts/transition.py move <brief-id> blocked --blocked-by pr:owner/repo#5516
 
   # declare what a ready, in-progress or parked brief waits on, in place (declaration.py)
   python scripts/transition.py declare <brief-id> --no-deps
@@ -93,6 +95,7 @@ from exit_basis import (
 from facts import lacks_evidence
 from git_sync import sync_commit
 from picks import note_choice
+from pr_wait import PrWait, is_pr_wait
 from readiness import brief_missing_fields
 from supersession import SUPERSEDED_NOTE, Successors
 
@@ -456,12 +459,15 @@ def _without_keys(text: str, keys: tuple[str, ...]) -> str:
 
 
 def _check_blockers(brief_id: str, blocked_by: list[str], root: pathlib.Path) -> None:
-    """Refuse a self-block, an unknown blocker id, a malformed `date:`, or a `<queue>:<id>` naming no known brief."""
+    """Refuse a self-block, an unknown blocker id, a malformed `date:` or `pr:`, or a `<queue>:<id>` naming no known brief."""
     if brief_id in blocked_by:
         raise ValueError(f"{brief_id!r} cannot be blocked by itself")
     bad_dates = [b for b in blocked_by if is_date(b) and date_of(b) is None]
     if bad_dates:
         raise ValueError(f"malformed date blocker(s) {bad_dates}; write date:YYYY-MM-DD")
+    bad_prs = [b for b in blocked_by if is_pr_wait(b) and PrWait.parse(b) is None]
+    if bad_prs:
+        raise ValueError(f"malformed pr blocker(s) {bad_prs}; write pr:owner/repo#N")
     if not blocked_by:
         return  # nothing to look up; reading the whole queue per move would make a bulk sweep quadratic
     known = {b.id for b in load_queue(root)}
@@ -469,7 +475,9 @@ def _check_blockers(brief_id: str, blocked_by: list[str], root: pathlib.Path) ->
     unknown = [
         b
         for b in blocked_by
-        if not (is_external(b) or is_date(b)) and b not in known and QueueRef.parse(b) is None
+        if not (is_external(b) or is_date(b) or is_pr_wait(b))
+        and b not in known
+        and QueueRef.parse(b) is None
     ]
     if unknown:
         raise ValueError(

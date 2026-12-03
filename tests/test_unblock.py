@@ -5,6 +5,7 @@ import json
 import pytest
 import unblock
 from deps import fm
+from triage_sources import PrState
 
 from tests.queue_helpers import make_queue
 
@@ -171,8 +172,8 @@ def test_release_rechecks_state_under_the_lock(tmp_path, monkeypatch):
     )
     real = unblock.releasable
 
-    def stale_then_change(r, today=None, roots=()):
-        found = real(r, today, roots)
+    def stale_then_change(r, today=None, roots=(), check=None):
+        found = real(r, today, roots, check)
         text = _read(r, "blocked", "w").replace("[dep]", "[dep, external:new wait]")
         (r / "blocked" / "w.md").write_text(text)
         return found
@@ -286,3 +287,57 @@ def test_a_date_and_an_id_both_have_to_be_met(tmp_path):
         },
     )
     assert unblock.release_unblocked(root, today="2026-06-05") == []
+
+
+def _states(**by_pr):
+    """A PR-state check answering from `by_pr` (keys like `o_r_7`), and counting each lookup."""
+    seen = []
+
+    def check(repo, number):
+        seen.append((repo, number))
+        return by_pr.get(f"{repo.replace('/', '_')}_{number}")
+
+    check.seen = seen
+    return check
+
+
+def test_a_brief_waiting_on_a_merged_pr_is_released_and_an_open_or_closed_one_is_not(tmp_path):
+    root = make_queue(
+        tmp_path,
+        {
+            "merged": {"status": "blocked", "blocked_by": "[pr:o/r#7]"},
+            "open": {"status": "blocked", "blocked_by": "[pr:o/r#8]"},
+            "closed": {"status": "blocked", "blocked_by": "[pr:o/r#9]"},
+            "unreadable": {"status": "blocked", "blocked_by": "[pr:o/r#10]"},
+        },
+    )
+    check = _states(o_r_7=PrState.MERGED, o_r_8=PrState.OPEN, o_r_9=PrState.CLOSED)
+    assert unblock.release_unblocked(root, today=TODAY, check=check) == ["merged"]
+    assert "unblocked: pr:o/r#7 done" in _read(root, "ready", "merged")
+    for stays in ("open", "closed", "unreadable"):
+        assert (root / "blocked" / f"{stays}.md").exists()
+
+
+def test_a_merged_pr_alone_does_not_free_a_brief_with_another_wait_open(tmp_path):
+    root = make_queue(
+        tmp_path,
+        {"w": {"status": "blocked", "blocked_by": "[pr:o/r#7, external:login]"}},
+    )
+    assert unblock.release_unblocked(root, today=TODAY, check=_states(o_r_7=PrState.MERGED)) == []
+
+
+def test_each_pr_is_read_once_however_many_briefs_wait_on_it(tmp_path):
+    root = make_queue(
+        tmp_path,
+        {b: {"status": "blocked", "blocked_by": "[pr:o/r#7]"} for b in ("a", "b", "c")},
+    )
+    check = _states(o_r_7=PrState.MERGED)
+    assert unblock.release_unblocked(root, today=TODAY, check=check) == ["a", "b", "c"]
+    assert check.seen == [("o/r", 7)]
+
+
+def test_a_pr_is_not_read_when_no_blocked_brief_waits_on_one(tmp_path):
+    root = make_queue(tmp_path, {"w": {"status": "blocked", "blocked_by": "[date:2099-01-01]"}})
+    check = _states()
+    assert unblock.release_unblocked(root, today=TODAY, check=check) == []
+    assert check.seen == []

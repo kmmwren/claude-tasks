@@ -1431,6 +1431,20 @@ def test_move_to_blocked_rejects_a_malformed_date(root):
     assert (root / "ready" / "rotate-the-api-key.md").exists()
 
 
+def test_move_to_blocked_accepts_a_pr_dependency_without_a_probe(root):
+    new = transition.move_brief(
+        "rotate-the-api-key", "blocked", root, blocked_by=["pr:o/r#7"], today="2026-06-02"
+    )
+    assert transition.fm(new.read_text())["blocked_by"] == "[pr:o/r#7]"
+
+
+@pytest.mark.parametrize("item", ["pr:o/r", "pr:x; rm -rf ~#7", "pr:o/r#seven"])
+def test_move_to_blocked_rejects_a_malformed_pr_dependency(root, item):
+    with pytest.raises(ValueError, match="pr:owner/repo#N"):
+        transition.move_brief("rotate-the-api-key", "blocked", root, blocked_by=[item])
+    assert (root / "ready" / "rotate-the-api-key.md").exists()
+
+
 def test_set_frontmatter_fields_sets_new_and_existing_keys_and_keeps_the_body():
     text = "---\nid: b1\nstatus: ready\n---\n\nBody line\n"
     out = transition.set_frontmatter_fields(text, {"status": "ready", "lease_holder": "laptop@h:1"})

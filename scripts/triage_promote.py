@@ -20,6 +20,7 @@ import dataclasses
 import datetime
 import functools
 import pathlib
+import sys
 from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 
@@ -28,6 +29,7 @@ from deps import declares_dependencies, parse_list
 from transition import BRIEF_DIRS, find_brief, move_brief
 from triage_brief import InboxBrief
 from triage_enrich import DECISION_LABEL, Basis, Fill, PredictFn, apply_fill
+from triage_events import Outlook, WaitEvent, World
 from triage_questions import (
     Asked,
     Poster,
@@ -64,6 +66,12 @@ class Promotion:
     original: InboxBrief
     candidate: InboxBrief
     reason: str
+    blocked_by: tuple[str, ...] = ()
+
+    @property
+    def target(self) -> str:
+        """Where the brief goes: blocked/ while it waits for an event, else ready/."""
+        return "blocked" if self.blocked_by else "ready"
 
 
 def batches(briefs: Sequence[InboxBrief], size: int) -> Iterator[Sequence[InboxBrief]]:
@@ -94,11 +102,16 @@ class Unsettled:
 @dataclasses.dataclass(frozen=True)
 class SearchOutcome:
     promotions: list[Promotion] = dataclasses.field(default_factory=list)
+    waiting: list[Promotion] = dataclasses.field(default_factory=list)
     unsettled: list[Unsettled] = dataclasses.field(default_factory=list)
 
 
 def _incomplete(brief: InboxBrief) -> bool:
     return bool(brief.missing) or not declares_dependencies(brief.fields)
+
+
+def _holds_blockers(brief: InboxBrief) -> bool:
+    return bool(parse_list(brief.fields.get("blocked_by", "")))
 
 
 def _searched_recently(brief: InboxBrief, today: str) -> bool:
@@ -129,6 +142,7 @@ class Gate:
     """The readiness gate from inbox/ to ready/, judging citations with `exists`."""
 
     exists: SourceCheck
+    world: World | None = None
 
     def live_sources(self, brief: InboxBrief) -> list[str]:
         return [s for s in sorted(brief.sources) if self.exists(s)]
@@ -175,7 +189,39 @@ class Gate:
             case _:
                 return False
 
+    def vouched(self, brief: InboxBrief, fill: Fill, event: WaitEvent) -> Outlook:
+        """The event's outlook, UNRESOLVED unless it is real, not the brief itself, named, and the fill grounded."""
+        if not self.world or event.blocker() == brief.id:
+            return Outlook.UNRESOLVED
+        exists = self.apart_from(brief)
+
+        def known(source: str) -> bool:
+            return exists(source) or event.names(source)
+
+        outlook = event.outlook(self.world)
+        sound = event.cited(brief.text, fill.text) and self_grounded(fill.context, known)
+        return outlook if sound and holds(fill.text, known) else Outlook.UNRESOLVED
+
+    def waiting(self, brief: InboxBrief, fill: Fill) -> Promotion | None:
+        """A fill held for an outside event: to blocked/ with its blocker, to ready/ if it has happened.
+
+        A brief that already holds blockers, or an event that cannot be vouched for, is left alone.
+        """
+        event = fill.event
+        outlook = self.vouched(brief, fill, event) if event else Outlook.UNRESOLVED
+        if event is None or outlook is Outlook.UNRESOLVED or _holds_blockers(brief):
+            print(f"triage: {brief.id}: wait event not vouched for, left in inbox", file=sys.stderr)
+            return None
+        held = (event.blocker(),) if outlook is Outlook.PENDING else ()
+        candidate = apply_fill(brief, dataclasses.replace(fill, blocked_by=held))
+        candidate = candidate.with_field("blocked_by", f"[{', '.join(held)}]")
+        reason = f"waiting on {event.blocker()}" if held else f"{SEARCH_FILL} (waiting event over)"
+        ok = not candidate.missing and (bool(held) or self.complete(candidate))
+        return Promotion(brief, candidate, reason, held) if ok else None
+
     def searched(self, brief: InboxBrief, fill: Fill) -> Promotion | None:
+        if fill.basis is Basis.WAITING:
+            return self.waiting(brief, fill)
         candidate = apply_fill(brief, fill)
         reason = f"{SEARCH_FILL} ({fill.basis})"
         ok = self.complete(candidate) and self.backed(brief, fill)
@@ -207,7 +253,7 @@ class Gate:
             if promotion is None:
                 outcome.unsettled.append(_unsettled(brief, fill))
             else:
-                outcome.promotions.append(promotion)
+                (outcome.waiting if promotion.blocked_by else outcome.promotions).append(promotion)
         return outcome
 
 
@@ -243,7 +289,7 @@ def answered(brief: InboxBrief, root: pathlib.Path, today: str) -> InboxBrief | 
 
 
 def promote(p: Promotion, root: pathlib.Path, today: str) -> bool:
-    """Move the candidate to ready/, unless the brief changed since it was read.
+    """Move the candidate to ready/ (blocked/ with its blockers), unless the brief changed since it was read.
 
     A brief already filed beyond the inbox is not promoted a second time: the inbox copy is
     removed and the filed one kept, since the move would otherwise resolve to that copy (or
@@ -258,8 +304,9 @@ def promote(p: Promotion, root: pathlib.Path, today: str) -> bool:
         atomic_write(p.original.path, p.candidate.text)
     move_brief(
         p.original.id,
-        "ready",
+        p.target,
         root,
+        blocked_by=list(p.blocked_by) or None,
         log=f"{PROMOTED_LOG}: {p.reason}",
         today=today,
         only_if=lambda: p.original.path.read_text() == p.candidate.text,

@@ -71,6 +71,7 @@ from triage_collapse import Collapse, apply_collapse, plan_collapses
 from triage_declare import declare_empty
 from triage_drops import DropAsk, drop_move, drops_plan, plan_drops
 from triage_enrich import Fill, PredictFn, claude_predict, claude_search
+from triage_events import World
 from triage_evidence import PrStates, cited_pulls
 from triage_promote import (
     Gate,
@@ -103,6 +104,7 @@ class Report:
     promoted_enriched: int = 0
     search_candidates: int = 0
     promoted_searched: int = 0
+    moved_waiting: int = 0
     questions_asked: int = 0
     questions_posted: int = 0
     answers_folded: int = 0
@@ -187,6 +189,10 @@ class Candidates:
     searched: SearchOutcome
 
     @property
+    def waiting(self) -> list[Promotion]:
+        return self.searched.waiting
+
+    @property
     def promotions(self) -> list[Promotion]:
         return [*self.filed, *self.filled, *self.searched.promotions]
 
@@ -248,6 +254,17 @@ def _promote_all(promotions: Sequence[Promotion], opts: Options, report: Report)
     moved = [p for p in promotions if _promote_one(p, opts)]
     report.changed_underfoot = len(promotions) - len(moved)
     return moved
+
+
+def _park_waiting(opts: Options, report: Report, waiting: Sequence[Promotion]) -> list[str]:
+    """Move each brief held for an outside event to blocked/, where its blocker frees it; a dry run only counts."""
+    if not opts.apply:
+        report.moved_waiting = len(waiting)
+        return []
+    moved = [p for p in waiting if _promote_one(p, opts)]
+    report.moved_waiting = len(moved)
+    report.changed_underfoot += len(waiting) - len(moved)
+    return [p.original.id for p in moved]
 
 
 def _promote_one(p: Promotion, opts: Options) -> bool:
@@ -376,15 +393,22 @@ def _classify_and_promote(
     fixed = fixed_calls(dupes, log.sent_back())
     report.duplicates = len(dupes)
     found = _candidates(opts, report, {*fixed, *finished_inbox})
-    inbox = [b for b in load_inbox(opts.root) if b.id not in finished_inbox]
+    waiting = {p.original.id for p in found.waiting}
+    inbox = [b for b in load_inbox(opts.root) if b.id not in {*finished_inbox, *waiting}]
     verdicts = _classify(opts, report, log, fixed, found.promotions, inbox)
     promoted = _promote_and_record(opts, report, log, verdicts, found.promotions)
     stamped = _record_unsettled(found.searched.unsettled, opts, report)
+    parked = _park_waiting(opts, report, found.waiting)
     standing = [v for v in verdicts if v.brief_id not in retired]
     routable = _routable(found.promotions, promoted, opts.apply)
     ready_repeats = unchecked_duplicate_map(groups)
     return Standing(
-        standing, {b.id: b for b in inbox}, dupes, [*promoted, *stamped], routable, ready_repeats
+        standing,
+        {b.id: b for b in inbox},
+        dupes,
+        [*promoted, *stamped, *parked],
+        routable,
+        ready_repeats,
     )
 
 
@@ -464,6 +488,7 @@ def _alert_and_commit(
             f"triage: collapse {report.collapsed_children} into {report.collapsed_groups}, "
             f"promote {report.promoted_as_filed + report.promoted_enriched + report.promoted_searched} "
             f"inbox briefs to ready, ask {report.questions_asked + len(report.drop_questions)}, fold {report.answers_folded}, "
+            f"wait {report.moved_waiting}, "
             f"close {len(applied.landed)}, alert {len(report.alerts) if alerted else 0}",
             opts.root,
             ids=sorted(set(touched)),
@@ -572,9 +597,10 @@ def _llm_calls(args: argparse.Namespace, root: pathlib.Path) -> LlmCalls:
 
 def _options(args: argparse.Namespace, root: pathlib.Path) -> Options:
     states = PrStates()
-    gate = Gate(LiveSources(root, prs=states))
-    calls = _llm_calls(args, root)
     today = datetime.date.today().isoformat()
+    world = World(root, datetime.date.fromisoformat(today), states)
+    gate = Gate(LiveSources(root, prs=states), world)
+    calls = _llm_calls(args, root)
     base = Options(
         root, args.apply, gate, calls.predict, args.batch_size, args.jobs, args.limit, today
     )

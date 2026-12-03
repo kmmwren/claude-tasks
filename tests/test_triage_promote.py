@@ -1,9 +1,13 @@
 """Tests for triage_promote.py: the gate from inbox/ to ready/ and the write that crosses it."""
 
+import datetime
+
 import pytest
+from pr_wait import PrWait
 from transition import BRIEF_DIRS
 from triage_brief import InboxBrief, load_inbox
 from triage_enrich import DECISION_LABEL, Basis, Fill
+from triage_events import BriefDone, DateArrives, PrMerged, World
 from triage_promote import (
     SEARCHED,
     Gate,
@@ -14,8 +18,9 @@ from triage_promote import (
     record,
     rewrite,
 )
+from triage_sources import PrState
 
-from tests.queue_helpers import inbox_text, make_inbox
+from tests.queue_helpers import inbox_text, make_inbox, make_queue
 
 READY = dict(goal="Ship it.", criteria=("It ships.",), blocked_by="[]")
 GATE = Gate({"o/r#1", "o/r#2"}.__contains__)
@@ -313,3 +318,99 @@ def test_a_rewrite_is_refused_over_a_brief_changed_since_it_was_read(tmp_path):
     assert not rewrite(brief, brief.with_note("- x"), tmp_path)
     brief.path.write_text(brief.text)
     assert rewrite(brief, brief.with_note("- x"), tmp_path) and "- x" in brief.path.read_text()
+
+
+def _waiting_gate(root, states=None, day=datetime.date(2026, 12, 3)):
+    prs = (states or {("o/r", 7): PrState.OPEN}).get
+    return Gate({"o/r#1", "o/r#2"}.__contains__, World(root, day, lambda repo, n: prs((repo, n))))
+
+
+def _waiting_fill(event, context="Tracked in o/r#1; starts once o/r#7 merges."):
+    return Fill("No open PRs left.", ("Zero open PRs.",), context, (), Basis.WAITING, "", event)
+
+
+PR7 = PrMerged(PrWait("o/r", 7))
+
+
+def test_a_waiting_fill_moves_to_blocked_carrying_the_typed_blocker(tmp_path):
+    gate = _waiting_gate(tmp_path)
+    p = gate.searched(_capture(tmp_path), _waiting_fill(PR7))
+    assert p is not None and (p.target, p.blocked_by) == ("blocked", ("pr:o/r#7",))
+    assert p.candidate.fields["blocked_by"] == "[pr:o/r#7]" and not p.candidate.missing
+    assert p.reason == "waiting on pr:o/r#7"
+
+
+def test_waiting_promotions_are_kept_apart_from_ready_ones(tmp_path):
+    capture, gate = _capture(tmp_path), _waiting_gate(tmp_path)
+    outcome = gate.search_all([capture], lambda b: {capture.id: _waiting_fill(PR7)}, 5, 1)
+    assert [p.target for p in outcome.waiting] == ["blocked"] and not outcome.promotions
+
+
+def test_promote_writes_a_waiting_brief_into_blocked_with_its_blocker(tmp_path):
+    root = make_inbox(tmp_path, {"cap": inbox_text("cap", title="Wire it", context="Too many.")})
+    [cap] = load_inbox(root)
+    p = _waiting_gate(root).searched(cap, _waiting_fill(PR7))
+    assert promote(p, root, "2026-12-03")
+    text = (root / "blocked" / "cap.md").read_text()
+    assert "status: blocked" in text and "blocked_by: [pr:o/r#7]" in text
+    assert not (root / "inbox" / "cap.md").exists()
+
+
+def test_a_waiting_event_that_already_happened_promotes_to_ready_with_no_blocker(tmp_path):
+    gate = _waiting_gate(tmp_path, {("o/r", 7): PrState.MERGED})
+    p = gate.searched(_capture(tmp_path), _waiting_fill(PR7))
+    assert p is not None and (p.target, p.blocked_by) == ("ready", ())
+    assert p.candidate.fields["blocked_by"] == "[]"
+    past = DateArrives(datetime.date(2026, 12, 3))
+    assert gate.searched(_capture(tmp_path), _waiting_fill(past, "Tracked in o/r#1.")) is None
+    filed = _capture(tmp_path).with_section("Context", "Too many open. Since 2026-12-03.")
+    assert gate.searched(filed, _waiting_fill(past, "Tracked in o/r#1.")).target == "ready"
+
+
+@pytest.mark.parametrize(
+    "state", [PrState.CLOSED, PrState.NOT_A_PR, None], ids=["closed", "not-a-pr", "unreadable"]
+)
+def test_a_pr_that_will_never_merge_or_cannot_be_read_is_not_waited_on(tmp_path, state, capsys):
+    gate = _waiting_gate(tmp_path, {("o/r", 7): state})
+    assert gate.searched(_capture(tmp_path), _waiting_fill(PR7)) is None
+    assert "not vouched for" in capsys.readouterr().err
+
+
+def test_an_event_nobody_cited_or_a_fill_without_a_live_source_does_not_move(tmp_path):
+    gate = _waiting_gate(tmp_path, {("o/r", 8): PrState.OPEN})
+    other = PrMerged(PrWait("o/r", 8))
+    assert gate.searched(_capture(tmp_path), _waiting_fill(other)) is None
+    assert (
+        gate.searched(_capture(tmp_path), _waiting_fill(PR7, "Starts once o/r#7 merges.")) is None
+    )
+    assert gate.searched(_capture(tmp_path), _waiting_fill(PR7, "Discussed in Slack.")) is None
+
+
+def test_a_date_event_needs_the_filed_brief_to_name_it(tmp_path):
+    gate = _waiting_gate(tmp_path)
+    later = DateArrives(datetime.date(2026, 12, 20))
+    fill = _waiting_fill(later, "Tracked in o/r#1; starts 2026-12-20.")
+    assert gate.searched(_capture(tmp_path), fill) is None
+    filed = _capture(tmp_path).with_section("Context", "Too many open. Leave until 2026-12-20.")
+    p = gate.searched(filed, fill)
+    assert p is not None and p.blocked_by == ("date:2026-12-20",)
+
+
+def test_a_brief_event_must_exist_and_not_be_the_brief_itself(tmp_path):
+    root = make_queue(tmp_path, {"dep-1": {"status": "ready"}})
+    gate = _waiting_gate(root)
+    ctx = "Tracked in o/r#1; starts after dep-1."
+    ok = gate.searched(_capture(tmp_path), _waiting_fill(BriefDone("dep-1"), ctx))
+    assert ok is not None and ok.blocked_by == ("dep-1",)
+    assert gate.searched(_capture(tmp_path), _waiting_fill(BriefDone("ghost"), ctx)) is None
+    own = _waiting_fill(BriefDone("clear-down-open-prs"), "Tracked in o/r#1; clear-down-open-prs.")
+    assert gate.searched(_capture(tmp_path), own) is None
+
+
+def test_a_gate_with_no_world_never_moves_a_waiting_fill(tmp_path):
+    assert GATE.searched(_capture(tmp_path), _waiting_fill(PR7)) is None
+
+
+def test_a_brief_already_holding_blockers_is_left_alone(tmp_path):
+    held = _capture(tmp_path).with_field("blocked_by", "[external:vendor]")
+    assert _waiting_gate(tmp_path).searched(held, _waiting_fill(PR7)) is None
