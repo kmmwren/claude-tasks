@@ -199,7 +199,9 @@ def test_a_brief_moved_while_waiting_for_the_lock_is_refused_not_resurrected(roo
 
 def test_declare_stamps_updated_unless_asked_to_keep_it(root):
     path = root / "ready" / "open.md"
-    path.write_text(path.read_text().replace("type: todo\n", "type: todo\nupdated: 2026-06-03\n", 1))
+    path.write_text(
+        path.read_text().replace("type: todo\n", "type: todo\nupdated: 2026-06-03\n", 1)
+    )
 
     declaration.declare_brief("open", [], root, today="2026-11-23", touch=False)
     assert fm(path.read_text())["updated"] == "2026-06-03"
