@@ -121,6 +121,7 @@ STEPS: tuple[Step, ...] = (
     Step(
         "dep-check", Phase.DETERMINISTIC, Home.PLUGIN, "check_deps.py", ok_codes=frozenset({0, 1})
     ),
+    Step("fold-duplicates", Phase.DETERMINISTIC, Home.PLUGIN, "duplicate_fold.py"),
     Step(
         "blocker-recheck",
         Phase.DETERMINISTIC,

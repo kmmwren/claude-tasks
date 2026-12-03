@@ -475,3 +475,9 @@ def test_a_brief_parked_through_move_brief_passes_the_backstop(tmp_path, monkeyp
 
     assert DoneBackstop(repo).run() == []
     assert (repo / "parked" / "shelved.md").exists()
+
+
+def test_settle_criteria_only_ticks_the_lines_the_predicate_accepts():
+    text = "## Success criteria\n\n- [ ] merged\n- [ ] deployed\n"
+    ticked = settle_criteria(text, "ev", only=lambda line: "merged" in line)
+    assert "- [x] merged (ev)" in ticked and "- [ ] deployed" in ticked

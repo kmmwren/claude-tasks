@@ -64,12 +64,20 @@ def unticked_criteria(text: str) -> list[str]:
     return UNTICKED.findall(section.group(1)) if section else []
 
 
-def settle_criteria(text: str, note: str) -> str:
-    """Tick every open Success criteria line, appending `note`, for a brief whose work the world already settled."""
+def settle_criteria(text: str, note: str, only: Callable[[str], bool] | None = None) -> str:
+    """Tick open Success criteria lines, appending `note`, for a brief whose work the world already settled.
+
+    `only` limits the ticking to the lines it accepts, for evidence that covers some criteria and not all.
+    """
     section = SECTION.search(text)
     if not section:
         return text
-    ticked = OPEN_BOX.sub(lambda box: f"{box.group(1)}[x]{box.group(2)} ({note})", section.group(1))
+    wanted = only or (lambda line: True)
+
+    def tick(box: re.Match[str]) -> str:
+        return f"{box.group(1)}[x]{box.group(2)} ({note})" if wanted(box.group(0)) else box.group(0)
+
+    ticked = OPEN_BOX.sub(tick, section.group(1))
     return text[: section.start(1)] + ticked + text[section.end(1) :]
 
 
