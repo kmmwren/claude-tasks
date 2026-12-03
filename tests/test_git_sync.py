@@ -81,7 +81,7 @@ def test_sync_commit_leaves_an_unrelated_dirty_file_unstaged(tmp_path):
     git_sync.sync_commit("brief(mine): captured", root=repo, ids=["mine"])
 
     assert "inbox/mine.md" in committed_files(repo)
-    assert git(repo, "show", "HEAD:ready/theirs.md").stdout == "theirs"
+    assert git(repo, "show", "HEAD:ready/theirs.md").stdout == _seeded_body("theirs")
     assert "scratch.txt" not in committed_files(repo)
     assert git(repo, "status", "--porcelain").stdout.splitlines() == [
         " M ready/theirs.md",
@@ -260,8 +260,16 @@ def test_main_passes_message_to_sync_commit(monkeypatch):
     assert seen == {"msg": "a commit message", "ids": ["brief-a"]}
 
 
+# A body the done/ backstop accepts: every success criterion ticked.
+CLOSABLE = "## Success criteria\n\n- [x] the work is finished\n"
+
+
+def _seeded_body(brief_id):
+    return f"{brief_id}\n\n{CLOSABLE}"
+
+
 def _seed_brief(repo, status, brief_id):
-    (repo / status / f"{brief_id}.md").write_text(brief_id)
+    (repo / status / f"{brief_id}.md").write_text(_seeded_body(brief_id))
     git(repo, "add", "-A")
     git(repo, "commit", "-qm", f"seed {brief_id}")
 
@@ -421,7 +429,7 @@ def test_cli_keeps_a_bare_id_working_without_resolving_the_root(monkeypatch):
 def test_sync_refuses_to_recreate_a_done_brief_in_inbox(tmp_path, capsys):
     """A capture that writes inbox/<id>.md for an id already in done/ must not be committed."""
     repo = make_repo(tmp_path)
-    (repo / "done" / "merge-queue.md").write_text("closed\n")
+    (repo / "done" / "merge-queue.md").write_text("closed\n\n" + CLOSABLE)
     git_sync.sync_commit("test: close", root=repo, ids=["merge-queue"])
     (repo / "inbox" / "merge-queue.md").write_text("\nnote appended to a moved brief\n")
     (repo / "inbox" / "fresh.md").write_text("unrelated\n")
@@ -494,7 +502,7 @@ def test_a_push_of_a_move_is_not_blocked_by_the_old_path_still_on_origin(tmp_pat
 def test_sync_refusal_holds_when_the_id_is_named_explicitly(tmp_path):
     """The documented `git_sync.py <msg> <id>` form must not stage the refused file back in."""
     repo = make_repo(tmp_path)
-    (repo / "done" / "closed.md").write_text("closed\n")
+    (repo / "done" / "closed.md").write_text("closed\n\n" + CLOSABLE)
     git_sync.sync_commit("test: close", root=repo, ids=["closed"])
     (repo / "inbox" / "closed.md").write_text("\nlate note\n")
 
@@ -508,7 +516,7 @@ def test_sync_refusal_holds_when_the_id_is_named_explicitly(tmp_path):
 def test_deferred_second_move_still_completes_after_an_unpushed_first(tmp_path):
     """A move committed locally but not yet pushed leaves a stale origin path; it is no rival."""
     repo = make_repo(tmp_path)
-    (repo / "ready" / "moving.md").write_text("b\n")
+    (repo / "ready" / "moving.md").write_text("b\n\n" + CLOSABLE)
     git_sync.sync_commit("test: file", root=repo, ids=["moving"])
     git(repo, "mv", "ready/moving.md", "in-progress/moving.md")
     git(repo, "commit", "-qm", "local move, push deferred")
@@ -1290,7 +1298,11 @@ def test_a_deadline_caps_a_wait_at_what_remains():
 
 # ── a rebase conflict confined to execution-log appends resolves as their union ──
 
-_LOG_BRIEF = "---\nid: b\nstatus: {status}\n---\n\n## Goal\n\n{goal}\n\n## Execution log\n\n{log}"
+_LOG_BRIEF = (
+    "---\nid: b\nstatus: {status}\n---\n\n## Goal\n\n{goal}\n\n"
+    + CLOSABLE
+    + "\n## Execution log\n\n{log}"
+)
 _CAPTURED = "2026-11-09: captured.\n"
 # A section below the log: writers append to the end of the file, so their lines land under it.
 _HANDOFF = "\n## Handoff update\n\nBranch is pushed.\n"

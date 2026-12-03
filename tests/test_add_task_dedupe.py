@@ -79,7 +79,7 @@ def test_the_same_title_citing_a_different_source_is_not_a_duplicate(queue):
 
 
 def test_a_duplicate_of_a_brief_already_past_the_inbox_merges_there(queue, capsys):
-    capture(queue, "--status", "parked")
+    capture(queue, "--status", "parked", "--reason", "waiting on legal", "--revisit", "2026-12-15")
     capsys.readouterr()
     capture(queue)
     assert capsys.readouterr().out.strip() == "merged into parked/rotate-the-leaked-key.md"

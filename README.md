@@ -137,6 +137,9 @@ python scripts/transition.py move <id> done --wont-do "obsolete since X"    # it
 `parked` writes `parked_reason:` and `revisit:`. `done` writes `closed_reason:` (`criteria`, `evidence`,
 `superseded` or `wont-do`), plus `closed_evidence:` for evidence and won't-do. `--wont-do` ticks open criteria as
 "not done", cannot be combined with `--settle-with` or `--superseded-by`, and is never a completion.
+`add_task.py --status parked --reason ... --revisit ...` files straight into parked/ with the same record. A commit
+that would ship a done/ brief with no basis, or a parked/ brief with no `parked_reason:`, has it returned to the
+folder it came from first (`done_guard.DoneBackstop`), and `exit_audit.py` samples each day's exits.
 
 ### Blocked state, dependency check, optional milestones
 

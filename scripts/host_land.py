@@ -118,7 +118,7 @@ class HostQueue:
         return sorted(paths)
 
     def return_unsettled_done(self, root: pathlib.Path) -> None:
-        """Send a brief this land would ship into done/ with an open criterion back where it came from."""
+        """Send a brief this land would ship into done/ or parked/ without its closing basis or park reason back where it came from."""
         pending = set(self.pending())
         DoneBackstop(root).run(lambda rel: (self.rel / rel).as_posix() in pending)
 

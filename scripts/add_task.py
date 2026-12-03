@@ -53,6 +53,7 @@ from deps import (
     load_queue,
     probe_gaps,
 )
+from exit_basis import require_parking
 from fingerprint import Fingerprint, Located, find_duplicate
 from git_sync import sync_commit as _sync_commit
 from readiness import (
@@ -180,6 +181,7 @@ def render_brief(nid: str, a: argparse.Namespace, status: str, context: str, tod
     tags = flow_list(a.tags)
     reqs = flow_list(a.requirements)
     unchecked = f"{UNCHECKED}: {today}\n" if status == "ready" else ""
+    parking = "".join(f"{key}: {value}\n" for key, value in a.parking.items())
     crit = (
         "\n".join(f"- [ ] {c}" for c in a.criteria)
         if a.criteria
@@ -201,7 +203,7 @@ tags: {tags}
 parent: {a.parent}
 source: {a.provenance.source}
 source_ref: {a.provenance.ref}
-{unchecked}blockers: []
+{unchecked}{parking}blockers: []
 {a.deps.frontmatter()}blocks: {flow_list(a.blocks)}
 related: []
 requirements: {reqs}
@@ -327,6 +329,18 @@ def main(argv: list[str] | None = None) -> None:
     )
     ap.add_argument("--ready", action="store_true", help="alias for --status ready")
     ap.add_argument(
+        "--reason",
+        type=frontmatter_value,
+        default=None,
+        help="why the brief is set aside; --status parked needs it, and the exit audit reads it",
+    )
+    ap.add_argument(
+        "--revisit",
+        default=None,
+        metavar="YYYY-MM-DD",
+        help="the day to look at a parked brief again; --status parked needs it",
+    )
+    ap.add_argument(
         "--on-duplicate",
         choices=ON_DUPLICATE,
         default="merge",
@@ -353,6 +367,10 @@ def main(argv: list[str] | None = None) -> None:
     refused = a.deps.problem(status)
     if refused:
         ap.error(refused)
+    try:
+        a.parking = require_parking(status, a.reason, a.revisit)
+    except ValueError as e:
+        ap.error(str(e))
     a.criteria = [c.strip() for c in a.criteria if c.strip()]
     a.tags, a.requirements, a.blocks = (
         list_items([a.tags]),

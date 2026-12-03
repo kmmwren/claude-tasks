@@ -13,7 +13,7 @@ from done_guard import (
 )
 
 from tests.queue_helpers import make_queue
-from tests.test_git_sync import git, make_repo
+from tests.test_git_sync import committed_files, git, make_repo
 
 OPEN = "- [x] tests green\n- [ ] landed on main"
 TICKED = "- [x] tests green\n- [x] landed on main"
@@ -289,6 +289,17 @@ def test_backstop_falls_back_to_ready_when_the_origin_is_unknown(tmp_path):
     assert not (repo / "done" / "orphan.md").exists()
 
 
+def test_backstop_starts_an_execution_log_for_a_brief_that_has_none(tmp_path):
+    repo = make_repo(tmp_path)
+    no_log = brief("nolog", OPEN, "done").split("\n## Execution log")[0] + "\n"
+    (repo / "done" / "nolog.md").write_text(no_log)
+
+    DoneBackstop(repo, today="2026-12-03").run()
+
+    text = (repo / "ready" / "nolog.md").read_text()
+    assert "## Execution log\n\n2026-12-03: done-guard: not done" in text
+
+
 def test_backstop_leaves_a_brief_already_filed_in_done_alone(tmp_path):
     repo = make_repo(tmp_path)
     (repo / "done" / "old.md").write_text(brief("old", OPEN, "done"))
@@ -326,3 +337,141 @@ def test_backstop_warns_and_goes_on_when_a_done_brief_cannot_be_read(tmp_path, c
     assert capsys.readouterr().out.startswith(
         "  (warning: done-guard could not check done/binary.md: 'utf-8' codec can't decode byte 0xff"
     )
+
+
+# --- the backstop's second rule: done needs a basis, parked needs a reason -----------
+
+NO_CRITERIA = "_none recorded_"
+REASONED = "blocked_by: []\nparked_reason: waiting on legal\nrevisit: 2026-12-15\n"
+
+
+def hand_file(repo: pathlib.Path, src: str | None, dst: str, bid: str, text: str) -> None:
+    """A writer that skipped move_brief: the brief appears in `dst`, and leaves `src` when it had one."""
+    (repo / dst / f"{bid}.md").write_text(text)
+    if src:
+        (repo / src / f"{bid}.md").unlink()
+
+
+def with_frontmatter(text: str, extra: str) -> str:
+    return text.replace("blocked_by: []\n", f"blocked_by: []\n{extra}\n", 1)
+
+
+@pytest.mark.parametrize(
+    "basis",
+    ["closed_reason: evidence", "closed_reason: superseded", "closed_reason: wont-do"],
+)
+def test_backstop_keeps_a_done_brief_with_no_criteria_when_closed_reason_gives_a_basis(
+    tmp_path, basis
+):
+    repo = make_repo(tmp_path)
+    seed(repo, "ready", "bare", NO_CRITERIA)
+    hand_file(repo, "ready", "done", "bare", with_frontmatter(brief("bare", ""), basis))
+
+    assert DoneBackstop(repo).run() == []
+    assert (repo / "done" / "bare.md").exists()
+
+
+def test_backstop_returns_a_done_brief_with_no_criteria_and_no_basis_to_where_it_came_from(
+    tmp_path, capsys
+):
+    repo = make_repo(tmp_path)
+    seed(repo, "in-progress", "bare", NO_CRITERIA)
+    hand_file(repo, "in-progress", "done", "bare", brief("bare", "", "done"))
+
+    [reverted] = DoneBackstop(repo, today="2026-12-03").run()
+
+    assert reverted.folder == "in-progress" and not (repo / "done" / "bare.md").exists()
+    text = (repo / "in-progress" / "bare.md").read_text()
+    assert "done-guard: not done, no success criteria and no closing basis" in text
+    assert "no success criteria and no closing basis" in capsys.readouterr().out
+
+
+def test_backstop_does_not_take_the_criteria_basis_for_a_brief_with_no_criteria(tmp_path):
+    repo = make_repo(tmp_path)
+    hand_file(
+        repo,
+        None,
+        "done",
+        "claimed",
+        with_frontmatter(brief("claimed", "", "done"), "closed_reason: criteria"),
+    )
+
+    assert [r.brief for r in DoneBackstop(repo).run()] == ["claimed"]
+
+
+def test_backstop_keeps_a_wont_do_close_whose_criteria_were_never_ticked(tmp_path):
+    repo = make_repo(tmp_path)
+    seed(repo, "ready", "dropped", OPEN)
+    text = with_frontmatter(brief("dropped", OPEN, "done"), "closed_reason: wont-do")
+    hand_file(repo, "ready", "done", "dropped", text)
+
+    assert DoneBackstop(repo).run() == []
+
+
+def test_backstop_returns_an_unticked_done_brief_that_claims_its_criteria_as_the_basis(tmp_path):
+    repo = make_repo(tmp_path)
+    seed(repo, "ready", "claimed", OPEN)
+    text = with_frontmatter(brief("claimed", OPEN, "done"), "closed_reason: criteria")
+    hand_file(repo, "ready", "done", "claimed", text)
+
+    [reverted] = DoneBackstop(repo).run()
+
+    assert reverted.folder == "ready" and "1 success criteria still open" in reverted.log_line
+
+
+def test_backstop_returns_a_parked_brief_with_no_parked_reason_to_where_it_came_from(
+    tmp_path, capsys
+):
+    repo = make_repo(tmp_path)
+    seed(repo, "ready", "shelved", TICKED)
+    hand_file(repo, "ready", "parked", "shelved", brief("shelved", TICKED, "parked"))
+
+    git_sync.sweep(repo)
+
+    tracked = committed_files(repo)
+    assert "ready/shelved.md" in tracked and "parked/shelved.md" not in tracked
+    text = (repo / "ready" / "shelved.md").read_text()
+    assert "status: ready" in text
+    assert "done-guard: not parked, no parked_reason; returned to ready/" in text
+    assert "was in parked/ with no parked_reason" in capsys.readouterr().out
+
+
+def test_backstop_returns_a_parked_brief_of_unknown_origin_to_inbox(tmp_path):
+    repo = make_repo(tmp_path)
+    hand_file(repo, None, "parked", "orphan", brief("orphan", TICKED, "parked"))
+
+    [reverted] = DoneBackstop(repo, today="2026-12-03").run()
+
+    assert reverted.folder == "inbox" and (repo / "inbox" / "orphan.md").exists()
+    assert not (repo / "parked" / "orphan.md").exists()
+
+
+def test_backstop_keeps_a_parked_brief_that_records_its_reason(tmp_path):
+    repo = make_repo(tmp_path)
+    seed(repo, "ready", "shelved", TICKED)
+    text = with_frontmatter(brief("shelved", TICKED, "parked"), REASONED)
+    hand_file(repo, "ready", "parked", "shelved", text)
+
+    assert DoneBackstop(repo).run() == []
+    assert (repo / "parked" / "shelved.md").exists()
+
+
+def test_backstop_leaves_a_brief_already_filed_in_parked_alone(tmp_path):
+    repo = make_repo(tmp_path)
+    seed(repo, "parked", "old", TICKED)
+    (repo / "parked" / "old.md").write_text(brief("old", TICKED, "parked") + "edit\n")
+
+    assert DoneBackstop(repo).run() == []
+
+
+def test_a_brief_parked_through_move_brief_passes_the_backstop(tmp_path, monkeypatch):
+    repo = make_repo(tmp_path)
+    monkeypatch.setattr(transition, "sync_commit", lambda *a, **k: None)
+    seed(repo, "ready", "shelved", TICKED)
+
+    transition.move_brief(
+        "shelved", "parked", repo, reason="waiting on legal", revisit="2026-12-15"
+    )
+
+    assert DoneBackstop(repo).run() == []
+    assert (repo / "parked" / "shelved.md").exists()

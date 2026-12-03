@@ -8,6 +8,15 @@
   branch neither blocks the push nor moves.
 
 ### Changed
+- **The commit backstop enforces the same basis as `move_brief`.** `DoneBackstop` returns, to the folder it
+  came from, a brief newly filed in done/ with an open criterion or with no criteria and no `closed_reason:`
+  that stands without them (`criteria` does not), and a brief newly filed in parked/ with no `parked_reason:`
+  (an unknown origin returns to ready/ for done, inbox/ for parked). `add_task.py --status parked` needs
+  `--reason` and `--revisit` and writes both, so a direct filing and a `move_brief` park carry one record.
+- **A daily exit audit samples what left inbox/ready.** `exit_audit.py` checks references, search citations,
+  deletions (accounted for in a log or another folder) and the `parked_reason:` of a parked brief, then asks one
+  read-only judge about a done or search-promoted brief; a done brief that fails is reopened to ready/.
+  Results go to `maintain/exit-audit.jsonl`; it runs in the hygiene judgement phase.
 - **Parking and closing a brief say why.** `transition.py move <id> parked` needs `--reason` and
   `--revisit YYYY-MM-DD` (written as `parked_reason:` and `revisit:`). `move <id> done` needs every Success
   criteria line ticked and at least one, else `--settle-with`, `--superseded-by` or the new `--wont-do <reason>`;

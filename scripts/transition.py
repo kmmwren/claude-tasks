@@ -81,6 +81,15 @@ from done_guard import (
     settle_criteria,
     unticked_criteria,
 )
+from exit_basis import (
+    CLOSED_EVIDENCE,
+    CLOSED_REASON,
+    CRITERIA_BASIS,
+    LEAVING_DONE,
+    LEAVING_PARKED,
+    PARKED_REASON,
+    require_parking,
+)
 from facts import lacks_evidence
 from git_sync import sync_commit
 from picks import note_choice
@@ -96,15 +105,6 @@ BRIEF_DIRS = ("ready", "in-progress", "blocked", "parked", "done")
 ENRICHED_STATUSES = ("ready", "in-progress", "blocked")
 # What "action a task" should consider: actionable, not raw and not already finished.
 RESOLVE_STATUSES = ("ready", "in-progress", "blocked", "parked")
-# Frontmatter that records why a brief left the open folders; a flow metric reads closed_reason.
-CLOSED_REASON = "closed_reason"
-CLOSED_EVIDENCE = "closed_evidence"
-PARKED_REASON = "parked_reason"
-REVISIT = "revisit"
-# Each is dropped when the brief leaves the folder that wrote it, so a reopened brief carries no stale reason.
-LEAVING_DONE = (CLOSED_REASON, CLOSED_EVIDENCE)
-LEAVING_PARKED = (PARKED_REASON, REVISIT)
-_ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 # Default execution-log line per target state when the caller gives none.
 DEFAULT_LOG = {
     "in-progress": "started",
@@ -416,7 +416,7 @@ def _closing_fields(
         return {CLOSED_REASON: "superseded"}
     if settle_with:
         return {CLOSED_REASON: "evidence", CLOSED_EVIDENCE: settle_with}
-    return {CLOSED_REASON: "criteria"}
+    return {CLOSED_REASON: CRITERIA_BASIS}
 
 
 def _closed_text(
@@ -444,24 +444,6 @@ def _closed_text(
     if not (settle_with or superseded_by or wont_do or criteria_count(text)):
         raise NoClosingBasisError(brief_id)
     return text
-
-
-def _require_parking(new_status: str, reason: str | None, revisit: str | None) -> dict[str, str]:
-    """The frontmatter a move to parked records, or a refusal; any other target takes neither flag."""
-    if new_status != "parked":
-        if reason or revisit:
-            raise ValueError("--reason and --revisit only apply when moving a brief to parked")
-        return {}
-    why = " ".join((reason or "").split())
-    if why.lower() in ("", "parked"):
-        raise ValueError("moving to parked needs --reason <why it is set aside>, not just 'parked'")
-    if not (revisit and _ISO_DATE.fullmatch(revisit)):
-        raise ValueError("moving to parked needs --revisit YYYY-MM-DD, the day to look at it again")
-    try:
-        datetime.date.fromisoformat(revisit)
-    except ValueError:
-        raise ValueError(f"--revisit {revisit!r} is not a real date; write YYYY-MM-DD") from None
-    return {PARKED_REASON: why, REVISIT: revisit}
 
 
 def _without_keys(text: str, keys: tuple[str, ...]) -> str:
@@ -569,7 +551,7 @@ def move_brief(
         )
     if wont_do:
         wont_do = " ".join(wont_do.split())
-    parking = _require_parking(new_status, reason, revisit)
+    parking = require_parking(new_status, reason, revisit)
     if assignee is not None:
         assignee = assignee.strip()  # a whitespace-only claim is a release, not a claimant
     if new_status == "blocked" and not blocked_by:

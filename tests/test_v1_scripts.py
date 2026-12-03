@@ -85,9 +85,23 @@ def test_add_task_title_and_context_only_has_no_todo_placeholder(queue):
 
 def test_add_task_status_parked(queue):
     # directed handoff: file the brief straight into parked/
-    add_task.main(["--title", "Pause this", "--status", "parked", "--root", str(queue)])
+    add_task.main(
+        [
+            "--title",
+            "Pause this",
+            "--status",
+            "parked",
+            "--reason",
+            "waiting for the vendor fix",
+            "--revisit",
+            "2027-01-05",
+            "--root",
+            str(queue),
+        ]
+    )
     text = (queue / "parked" / "pause-this.md").read_text()
     assert "status: parked" in text
+    assert "parked_reason: waiting for the vendor fix" in text
 
 
 def test_add_task_status_ready_matches_ready_flag(queue):

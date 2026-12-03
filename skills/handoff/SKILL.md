@@ -52,7 +52,7 @@ beside it is what they are thinking about it:
   means no permalink was found: say so and stop.
 - **Parked option:** `parked` is true when the direction or that link's own note mentions
   parking, so "park these <links>" parks the batch and "<link> as a task, parked" parks only
-  that link; file it with `--status parked`. Ignore the flag when the user's words negate parking or
+  that link; file it with `--status parked --reason <her words> --revisit <date>` (see Directed handoff). Ignore the flag when the user's words negate parking or
   only mention it ("don't park this", "why was this parked?"). A note that is only the park
   instruction counts as no note.
 - **Read:** `slack_read_thread` with `channel` and `thread_ts`, and anchor on the message at
@@ -181,15 +181,18 @@ By default everything lands in `inbox/`. When the user gives a **direction**, in
 and route accordingly: pass `--status <state>` to `add_task.py` and/or a shared directive
 note via `--context`. The target state is one of `inbox` (default), `ready`, or `parked`.
 
-- **"hand off everything to parked"** → file every item with `--status parked`. Parked =
-  consciously suspended; add a one-line directive note so future-you knows why and when to
-  resume, e.g. `--context "Parked from session <date>: paused until <trigger>."`
+- **"hand off everything to parked"** → file every item with `--status parked --reason "<why, in her
+  words>" --revisit YYYY-MM-DD`. Parked = consciously suspended; `add_task.py` refuses a parked filing
+  without both, and the commit backstop returns a parked brief with no `parked_reason:` to where it
+  came from. The date is the one she named; when she named none, use the day two weeks out
+  (`date -v+14d +%F`). Add a one-line directive note too, e.g. `--context "Parked from session
+  <date>: paused until <trigger>."`
 - **"leave these until <date>"** is a dependency on the day, not a park: `--status blocked
   --blocked-by date:YYYY-MM-DD`. The daily release sweep returns them to `ready/` on that day.
 - **"hand these off as ready to go"** → `--status ready` (they're actionable as-is). The script
   rejects a ready brief without `--goal`, `--criteria` (alias `--success`) and `--context`, so
   add `--goal "<end state>" --criteria "<checkable condition>"` to the command below.
-- **"park the X work, queue the rest"** → split: the X items `--status parked`, the others
+- **"park the X work, queue the rest"** → split: the X items `--status parked --reason ... --revisit ...`, the others
   default. Use your judgement on which item is which.
 
 ```bash
@@ -197,7 +200,7 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/add_task.py" \
   --title "<lead with the noun>" \
   --context "<what + why + the handoff direction>" \
   --no-deps | --blocked-by <id|external:reason> [--probe "N: <command|human>"] \
-  --status parked --source claude --commit
+  --status parked --reason "<why it is set aside>" --revisit YYYY-MM-DD --source claude --commit
 ```
 
 A ready brief that waits on something is refused: file it with `--blocked-by` and no

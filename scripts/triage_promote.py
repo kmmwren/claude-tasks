@@ -46,6 +46,8 @@ from triage_sources import (
 
 SOURCE_LIST_MAX = 5
 SEARCHED = "searched"
+PROMOTED_LOG = "promoted by inbox-triage"
+SEARCH_FILL = "filled by search"
 SEARCH_COOLDOWN = datetime.timedelta(days=7)
 
 
@@ -175,7 +177,7 @@ class Gate:
 
     def searched(self, brief: InboxBrief, fill: Fill) -> Promotion | None:
         candidate = apply_fill(brief, fill)
-        reason = f"filled by search ({fill.basis})"
+        reason = f"{SEARCH_FILL} ({fill.basis})"
         ok = self.complete(candidate) and self.backed(brief, fill)
         return Promotion(brief, candidate, reason) if ok else None
 
@@ -258,7 +260,7 @@ def promote(p: Promotion, root: pathlib.Path, today: str) -> bool:
         p.original.id,
         "ready",
         root,
-        log=f"promoted by inbox-triage: {p.reason}",
+        log=f"{PROMOTED_LOG}: {p.reason}",
         today=today,
         only_if=lambda: p.original.path.read_text() == p.candidate.text,
     )

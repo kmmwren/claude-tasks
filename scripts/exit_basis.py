@@ -1,0 +1,43 @@
+"""exit_basis: the frontmatter a brief carries when it leaves the open folders, and what parking requires.
+
+`transition.move_brief`, `add_task.py` and the done/parked commit backstop all read the same keys, so
+the names and the parking rule live here once. Stdlib only.
+"""
+
+import datetime
+import re
+from collections.abc import Mapping
+
+CLOSED_REASON = "closed_reason"
+CLOSED_EVIDENCE = "closed_evidence"
+PARKED_REASON = "parked_reason"
+REVISIT = "revisit"
+# `criteria` says the ticked list is the evidence, so it is no basis for a brief that has no list.
+CRITERIA_BASIS = "criteria"
+# Each pair is dropped when the brief leaves the folder that wrote it, so a reopened brief carries no stale reason.
+LEAVING_DONE = (CLOSED_REASON, CLOSED_EVIDENCE)
+LEAVING_PARKED = (PARKED_REASON, REVISIT)
+_ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def require_parking(status: str, reason: str | None, revisit: str | None) -> dict[str, str]:
+    """The frontmatter filing into `status` records, or a refusal; only parked takes a reason and a revisit date."""
+    if status != "parked":
+        if reason or revisit:
+            raise ValueError("--reason and --revisit only apply when moving a brief to parked")
+        return {}
+    why = " ".join((reason or "").split())
+    if why.lower() in ("", "parked"):
+        raise ValueError("moving to parked needs --reason <why it is set aside>, not just 'parked'")
+    if not (revisit and _ISO_DATE.fullmatch(revisit)):
+        raise ValueError("moving to parked needs --revisit YYYY-MM-DD, the day to look at it again")
+    try:
+        datetime.date.fromisoformat(revisit)
+    except ValueError:
+        raise ValueError(f"--revisit {revisit!r} is not a real date; write YYYY-MM-DD") from None
+    return {PARKED_REASON: why, REVISIT: revisit}
+
+
+def has_closing_basis(fields: Mapping[str, str]) -> bool:
+    """Whether the frontmatter names a reason for closing that stands without a list of ticked criteria."""
+    return fields.get(CLOSED_REASON, "") not in ("", CRITERIA_BASIS)

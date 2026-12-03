@@ -1,27 +1,31 @@
-"""done_guard: a brief in done/ has no open success criterion.
+"""done_guard: a brief in done/ has no open success criterion, and a brief in parked/ says why.
 
 `transition.move_brief` refuses the move; `DoneBackstop` is the net under every other writer (a hand
-`mv`, a script that writes done/ directly): it returns an unsettled brief to the folder it came from
-before the commit that would publish it. A settled, superseded or won't-do brief has every criterion ticked, so
-an unticked line in done/ is exactly the evidence that no check ran. `move_brief` also refuses a brief
-with no criteria and no closing basis, since an empty list proves nothing. Stdlib only.
+`mv`, a script that writes done/ or parked/ directly): it returns a brief that skipped the rule to the
+folder it came from before the commit that would publish it. A settled, superseded or won't-do brief has
+every criterion ticked, so an unticked line in done/ is exactly the evidence that no check ran, and a
+brief with no criteria needs a `closed_reason:` that stands without them. A parked brief needs the
+`parked_reason:` that `move_brief` and `add_task.py --status parked` write. Stdlib only.
 """
 
 import datetime
 import pathlib
 import re
 import subprocess
+from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
+from typing import ClassVar
 
 from _concurrency import atomic_write
+from deps import fm
+from exit_basis import PARKED_REASON, has_closing_basis
 
 UNTICKED = re.compile(r"^\s*- \[ \].*$", re.M)
 CRITERION = re.compile(r"^\s*- \[[ xX]\]", re.M)
 SECTION = re.compile(r"^## Success criteria\n(.*?)(?=^## |\Z)", re.M | re.S)
 OPEN_BOX = re.compile(r"^(\s*- )\[ \](.*)$", re.M)
 STATUS_LINE = re.compile(r"(?m)^status:.*$")
-FALLBACK_FOLDER = "ready"
 OPEN_FOLDERS = ("inbox", "ready", "in-progress", "blocked", "parked")
 LOG_HEADING = "## Execution log"
 
@@ -80,34 +84,100 @@ def _with_status(text: str, status: str) -> str:
     return STATUS_LINE.sub(f"status: {status}", head, count=1) + sep + rest if sep else text
 
 
+CLOSE_FIX = (
+    "Close it with `transition.py move <id> done --settle-with <evidence>`, `--superseded-by <id>` "
+    "or `--wont-do <reason>`."
+)
+PARK_FIX = (
+    "Park it with `transition.py move <id> parked --reason <why> --revisit YYYY-MM-DD`, or file it "
+    "with `add_task.py --status parked --reason <why> --revisit YYYY-MM-DD`."
+)
+
+
+@dataclass(frozen=True)
+class Refusal:
+    """Why a brief may not stay in a folder: what its log records, what the warning says, how to do it properly."""
+
+    log: str
+    warning: str
+    fix: str
+
+
+class ExitRule(ABC):
+    """What a brief newly filed in `folder` must show; `fallback` takes one whose origin is unknown."""
+
+    folder: ClassVar[str]
+    fallback: ClassVar[str]
+
+    @abstractmethod
+    def refusal(self, text: str) -> Refusal | None:
+        """None when the brief may stay, else why it may not."""
+
+
+class DoneRule(ExitRule):
+    folder = "done"
+    fallback = "ready"
+
+    def refusal(self, text: str) -> Refusal | None:
+        # A wont-do, superseded or evidence close explains why its criteria stay unticked.
+        if has_closing_basis(fm(text)):
+            return None
+        if open_lines := unticked_criteria(text):
+            names = "; ".join(ln.strip().removeprefix("- [ ]").strip() for ln in open_lines)
+            count = len(open_lines)
+            return Refusal(
+                f"{count} success criteria still open ({names})",
+                f"{count} open success criteria",
+                CLOSE_FIX,
+            )
+        if not criteria_count(text):
+            return Refusal(
+                "no success criteria and no closing basis",
+                "no success criteria and no closing basis",
+                CLOSE_FIX,
+            )
+        return None
+
+
+class ParkedRule(ExitRule):
+    folder = "parked"
+    fallback = "inbox"
+
+    def refusal(self, text: str) -> Refusal | None:
+        if fm(text).get(PARKED_REASON):
+            return None
+        return Refusal(f"no {PARKED_REASON}", f"no {PARKED_REASON}", PARK_FIX)
+
+
+RULES: tuple[ExitRule, ...] = (DoneRule(), ParkedRule())
+
+
 @dataclass(frozen=True)
 class Reverted:
     """One brief the backstop returned to the folder it came from."""
 
     brief: str
     folder: str
-    open_lines: tuple[str, ...]
+    rule: ExitRule
+    refusal: Refusal
 
     @property
     def warning(self) -> str:
         return (
-            f"  (warning: {self.brief} was in done/ with {len(self.open_lines)} open success "
-            f"criteria; returned to {self.folder}/ and noted in its Execution log. Close it with "
-            "`transition.py move <id> done --settle-with <evidence>`, `--superseded-by <id>` or "
-            "`--wont-do <reason>`.)"
+            f"  (warning: {self.brief} was in {self.rule.folder}/ with {self.refusal.warning}; "
+            f"returned to {self.folder}/ and noted in its Execution log. {self.refusal.fix})"
         )
 
     @property
     def log_line(self) -> str:
-        names = "; ".join(ln.strip().removeprefix("- [ ]").strip() for ln in self.open_lines)
         return (
-            f"done-guard: not done, {len(self.open_lines)} success criteria still open "
-            f"({names}); returned to {self.folder}/ before the commit."
+            f"done-guard: not {self.rule.folder}, {self.refusal.log}; "
+            f"returned to {self.folder}/ before the commit."
         )
 
 
 class DoneBackstop:
-    """Before a commit, move each brief newly filed in done/ with an open criterion back where it came from."""
+    """Before a commit, move each brief newly filed in done/ or parked/ without its basis back where it came from."""
 
     def __init__(self, root: pathlib.Path, today: str | None = None):
         self.root = root
@@ -119,29 +189,30 @@ class DoneBackstop:
         ).stdout
         return [p for p in out.split("\0") if p]
 
-    def _new_in_done(self) -> list[str]:
-        """Briefs added or renamed into done/ that HEAD does not hold: untracked, or staged as an add or rename."""
-        untracked = self._git("ls-files", "-z", "--others", "--exclude-standard", "--", "done")
+    def _new_in(self, folder: str) -> list[str]:
+        """Briefs added or renamed into `folder` that HEAD does not hold: untracked, or staged as an add or rename."""
+        untracked = self._git("ls-files", "-z", "--others", "--exclude-standard", "--", folder)
         staged = self._git(
-            "diff", "-z", "--cached", "--relative", "--name-only", "--diff-filter=AR", "--", "done"
+            "diff", "-z", "--cached", "--relative", "--name-only", "--diff-filter=AR", "--", folder
         )
         return sorted(p for p in {*untracked, *staged} if p.endswith(".md") and p.count("/") == 1)
 
-    def _vacated(self, name: str) -> str:
-        """The open folder `name` was removed from (a deletion not yet committed), else the fallback."""
+    def _vacated(self, name: str, rule: ExitRule) -> str:
+        """The open folder `name` was removed from (a deletion not yet committed), else the rule's fallback."""
         gone = {
             *self._git("ls-files", "-z", "--deleted"),
             *self._git("diff", "-z", "--cached", "--relative", "--name-only", "--diff-filter=D"),
         }
-        return next((f for f in OPEN_FOLDERS if f"{f}/{name}" in gone), FALLBACK_FOLDER)
+        origins = (f for f in OPEN_FOLDERS if f != rule.folder and f"{f}/{name}" in gone)
+        return next(origins, rule.fallback)
 
-    def _revert(self, rel: str) -> Reverted | None:
+    def _revert(self, rel: str, rule: ExitRule) -> Reverted | None:
         path = self.root / rel
         text = path.read_text()
-        open_lines = unticked_criteria(text)
-        if not open_lines:
+        refusal = rule.refusal(text)
+        if refusal is None:
             return None
-        reverted = Reverted(path.stem, self._vacated(path.name), tuple(open_lines))
+        reverted = Reverted(path.stem, self._vacated(path.name, rule), rule, refusal)
         back = _with_status(text, reverted.folder)
         atomic_write(
             self.root / reverted.folder / path.name,
@@ -152,22 +223,23 @@ class DoneBackstop:
         return reverted
 
     def run(self, in_scope: Callable[[str], bool] = lambda rel: True) -> list[Reverted]:
-        """Revert every in-scope unsettled brief and print one warning each; never raises on a bad file."""
+        """Revert every in-scope brief filed without its basis and print one warning each; never raises on a bad file."""
         reverted = []
-        for rel in filter(in_scope, self._new_in_done()):
-            try:
-                found = self._revert(rel)
-            except (OSError, UnicodeDecodeError) as err:
-                print(f"  (warning: done-guard could not check {rel}: {err})")
-                continue
-            if found:
-                print(found.warning)
-                reverted.append(found)
+        for rule in RULES:
+            for rel in filter(in_scope, self._new_in(rule.folder)):
+                try:
+                    found = self._revert(rel, rule)
+                except (OSError, UnicodeDecodeError) as err:
+                    print(f"  (warning: done-guard could not check {rel}: {err})")
+                    continue
+                if found:
+                    print(found.warning)
+                    reverted.append(found)
         return reverted
 
 
 def scope_of(ids: Iterable[str], paths: Sequence[str]) -> Callable[[str], bool]:
-    """Whether a done/ path is part of the commit: a sweep (`.`) takes all, otherwise a named id or path."""
+    """Whether a done/ or parked/ path is part of the commit: a sweep (`.`) takes all, otherwise a named id or path."""
     wanted = set(ids)
     sweep = any(p in (".", "") for p in paths)
     return lambda rel: (

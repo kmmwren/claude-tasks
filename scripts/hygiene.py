@@ -136,6 +136,7 @@ STEPS: tuple[Step, ...] = (
     Step(
         "triage-judge", Phase.JUDGEMENT, Home.PLUGIN, "triage.py", ("promote", "--apply", "--llm")
     ),
+    Step("exit-audit", Phase.JUDGEMENT, Home.PLUGIN, "exit_audit.py", ok_codes=frozenset({0, 1})),
     Step("board-after-judge", Phase.JUDGEMENT, Home.PLUGIN, "build_board.py"),
 )
 
