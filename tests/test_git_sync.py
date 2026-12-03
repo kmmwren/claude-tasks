@@ -821,7 +821,9 @@ def test_pusher_leaves_a_late_write_to_the_pusher_that_took_the_lock(tmp_path, m
 
     def release_then_rival_takes_the_lock(lock):
         release(lock)
-        rival.append(PushState(repo).try_lock_pusher())
+        # Only the pusher's own release races a rival; releasing the rival must not breed another.
+        if not rival:
+            rival.append(PushState(repo).try_lock_pusher())
 
     monkeypatch.setattr(git_sync, "_drain", drain)
     monkeypatch.setattr(C.HeldLock, "release", release_then_rival_takes_the_lock)
@@ -829,6 +831,9 @@ def test_pusher_leaves_a_late_write_to_the_pusher_that_took_the_lock(tmp_path, m
 
     assert rival[0] is not None and PushState(repo).is_dirty()
     rival[0].release()
+    free = PushState(repo).try_lock_pusher()
+    assert free is not None  # a leaked rival would hold the lock for the life of the pytest process
+    free.release()
 
 
 def test_push_now_hands_a_write_that_raced_its_release_to_a_new_pusher(tmp_path, monkeypatch):

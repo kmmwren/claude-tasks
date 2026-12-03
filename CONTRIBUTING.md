@@ -5,7 +5,7 @@
 ```bash
 python3 -m venv .venv
 . .venv/bin/activate
-pip install pytest pytest-cov ruff mypy "mutmut<3"
+pip install pytest pytest-cov pytest-timeout ruff mypy "mutmut<3"
 ```
 
 Requires Python 3.11+. The scripts are pure-stdlib and run directly (no install step);

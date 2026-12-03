@@ -5,11 +5,13 @@ description = "A git-backed task queue Claude can capture into, structure, see, 
 requires-python = ">=3.11"
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "pytest-cov>=5", "ruff>=0.4", "mypy>=1.10", "mutmut<4", "pyyaml>=6"]
+dev = ["pytest>=8", "pytest-cov>=5", "ruff>=0.4", "mypy>=1.10", "mutmut<4", "pyyaml>=6", "pytest-timeout>=2"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+# A test that never returns fails after this many seconds instead of stalling the suite.
+timeout = 120
 # Coverage is run explicitly (CI + the `cov` make-style step), NOT wired into addopts,
 # so the mutation runner's per-mutant test executions stay fast.
 

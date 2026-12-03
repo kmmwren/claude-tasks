@@ -15,7 +15,7 @@ jobs:
         with:
           python-version: "3.14"
       - name: Install dev dependencies
-        run: pip install pytest pytest-cov ruff==0.17.6 mypy pyyaml
+        run: pip install pytest pytest-cov pytest-timeout ruff==0.17.6 mypy pyyaml
       - name: ruff lint
         run: ruff check scripts/ tests/
       - name: ruff format
@@ -34,7 +34,7 @@ jobs:
           # Pinned to 3.12: mutmut<3 does not run on 3.14. Do not let Renovate bump this.
           python-version: "3.12"
       - name: Install dev dependencies
-        run: pip install pytest pyyaml "mutmut<3"
+        run: pip install pytest pytest-timeout pyyaml "mutmut<3"
       # Mutation gate scoped to the dependency-resolution + config core, kept at zero
       # survivors. Expanding the gated set to the remaining logic modules is tracked in
       # the roadmap; presentational/template strings are intentionally not gated.
