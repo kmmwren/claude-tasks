@@ -16,7 +16,8 @@ import pathlib
 from collections.abc import Callable, Iterator, Mapping, Sequence
 
 from fingerprint import normal_title
-from readiness import only_generic_criteria, raw_title
+from readiness import criteria_marks, only_generic_criteria, raw_title
+from supersession import Successors, significant_tokens
 from triage_brief import InboxBrief, load_folder
 from triage_close import DONE, Move, Reason
 from triage_collapse import stem
@@ -41,6 +42,7 @@ class Defect(enum.StrEnum):
 class Sibling:
     id: str
     folder: str
+    path: pathlib.Path
 
 
 @dataclasses.dataclass(frozen=True)
@@ -56,7 +58,7 @@ class Siblings:
         by_title: dict[str, Sibling] = {}
         for folder in SIBLING_FOLDERS:
             for path in sorted((root / folder).glob("*.md")):
-                sibling = Sibling(path.stem, folder)
+                sibling = Sibling(path.stem, folder, path)
                 by_stem[stem(path.stem)] = sibling
                 title = normal_title(raw_title(_head(path)))
                 if title:
@@ -87,8 +89,12 @@ class Finding:
 
     @property
     def fold(self) -> Move | None:
-        """The existing duplicate move that folds this brief into its sibling; None for any other defect."""
-        if self.sibling is None:
+        """The existing duplicate move that folds this brief into its sibling.
+
+        None for any other defect, and for a repeat of a finished brief that lacks one of the repeat's
+        criteria: closing it would lose that work, so it stays held.
+        """
+        if self.sibling is None or not self._carried:
             return None
         survivor_folder = self.sibling.folder if self.sibling.folder == DONE else ""
         return Move(
@@ -100,6 +106,20 @@ class Finding:
             self.sibling.id,
             survivor_folder,
         )
+
+    @property
+    def _carried(self) -> bool:
+        """Whether the finished sibling holds each open criterion of this brief; an open sibling takes the merge."""
+        if self.sibling is None or self.sibling.folder != DONE:
+            return True
+        wanted = [c for c, ticked in criteria_marks(self.brief.text) if not ticked]
+        return not wanted or _holds(self.sibling.path, wanted)
+
+
+def _holds(path: pathlib.Path, criteria: Sequence[str]) -> bool:
+    successors = Successors((path,))
+    tokens = significant_tokens(path.read_text())
+    return all(successors.carries(c, tokens) for c in criteria)
 
 
 Rule = Callable[[InboxBrief, str], Finding | None]

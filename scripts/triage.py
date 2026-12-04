@@ -83,8 +83,8 @@ from triage_promote import (
     record,
     rewrite,
 )
-from triage_questions import Poster, store_poster, unposted
 from triage_quality import Finding, Quality, recheck
+from triage_questions import Poster, store_poster, unposted
 from triage_route import (
     Decision,
     PlanOnce,
@@ -222,6 +222,8 @@ def _candidates(opts: Options, report: Report, skip: Collection[str]) -> Candida
 
 def _vet(opts: Options, report: Report, found: Candidates) -> Candidates:
     """Keep the candidates with no quality defect, routed first; each held brief stays in the inbox with its reason."""
+    if not found.promotions:
+        return found
     quality = Quality.open(opts.root, opts.router)
     filed, filled, searched = (
         quality.vet(p) for p in (found.filed, found.filled, found.searched.promotions)
@@ -540,6 +542,7 @@ def _unique(moves: Sequence[Move]) -> list[Move]:
 
 
 def run(opts: Options) -> Report:
+    opts = dataclasses.replace(opts, router=_planning(opts.router))
     log = opts.log or ClassLog(opts.root)
     report = Report(_count(opts.root, "inbox"), _count(opts.root, "ready"))
     report.corrections_logged = len(reconcile(opts.root, log)) if opts.apply else 0
@@ -637,7 +640,8 @@ def _llm_calls(args: argparse.Namespace, root: pathlib.Path) -> LlmCalls:
 
 
 def _planning(router: Router | None) -> Router | None:
-    return PlanOnce(router) if router else None
+    """The router asked for its plan once per run, whichever step reads it first."""
+    return router if router is None or isinstance(router, PlanOnce) else PlanOnce(router)
 
 
 def _recheck(opts: Options) -> None:
@@ -673,7 +677,7 @@ def _options(args: argparse.Namespace, root: pathlib.Path) -> Options:
         rules=CloseRules.load(root),
         states=states,
         notify=session_alert_notifier(),
-        router=_planning(RouterCli.configured()),
+        router=RouterCli.configured(),
         ask=store_poster(),
     )
 

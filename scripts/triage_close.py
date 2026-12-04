@@ -89,8 +89,18 @@ class Move:
 
     @property
     def settled_by(self) -> str | None:
-        """The evidence that ticks the open criteria of a brief closed because it is finished."""
-        return self.detail if self.reason is Reason.EVIDENCE else None
+        """The evidence that ticks the open criteria of a brief closed because it is finished.
+
+        A repeat of a finished brief is settled by that brief: supersession refuses a done/ successor,
+        since criteria carried into finished work are never actioned.
+        """
+        if self.reason is Reason.EVIDENCE:
+            return self.detail
+        return f"work finished in {DONE}/{self.survivor}" if self.finished_survivor else None
+
+    @property
+    def finished_survivor(self) -> bool:
+        return bool(self.survivor) and self.survivor_folder == DONE
 
     @property
     def wont_do(self) -> str | None:
@@ -100,7 +110,7 @@ class Move:
     @property
     def carried_by(self) -> list[str] | None:
         """The survivor that now carries a duplicate's criteria, which is what ticks them."""
-        return [self.survivor] if self.survivor else None
+        return [self.survivor] if self.merges else None
 
     @property
     def log(self) -> str:
