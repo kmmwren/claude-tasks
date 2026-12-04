@@ -89,3 +89,11 @@ def _no_ambient_github_token(monkeypatch):
     import hygiene
 
     monkeypatch.setattr(hygiene, "with_github_token", dict)
+
+
+@pytest.fixture(autouse=True)
+def _no_ambient_roots(monkeypatch):
+    """A capture searches every queue in CLAUDE_TASKS_ROOTS; a test must never reach the developer's own queues."""
+    from _paths import ROOTS_ENV
+
+    monkeypatch.delenv(ROOTS_ENV, raising=False)

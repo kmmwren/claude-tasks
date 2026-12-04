@@ -1,7 +1,14 @@
 """Tests for fingerprint.py: the normalised identity two captures of one task share."""
 
 import pytest
-from fingerprint import Fingerprint, canonical_source, find_duplicate, index
+from fingerprint import (
+    Fingerprint,
+    canonical_source,
+    find_duplicate,
+    find_thread,
+    index,
+    thread_keys,
+)
 
 from tests.queue_helpers import inbox_text, make_inbox
 
@@ -99,3 +106,38 @@ def test_one_slack_thread_cited_two_ways_is_one_source():
     plain = _fp("Fix", f"From Slack {base}")
     threaded = _fp("Fix", f"See {base}?thread_ts=1773265865.773179")
     assert plain == threaded and plain.sources == frozenset({"slack:C0123ABCD/1773265865.773179"})
+
+
+KEY = "slack:C0123ABCD/1773265865.773179"
+
+
+def _threaded(root, folder, bid, tags=f"[{KEY}]"):
+    (root / folder / f"{bid}.md").write_text(inbox_text(bid, tags=tags))
+
+
+def test_thread_keys_keeps_only_the_slack_tags():
+    assert thread_keys(["depends:x", KEY, "domain"]) == frozenset({KEY})
+
+
+def test_find_thread_returns_the_canonical_brief_carrying_the_key_among_other_tags(tmp_path):
+    root = make_inbox(tmp_path, {})
+    _threaded(root, "inbox", "a", tags=f"[domain, {KEY}]")
+    _threaded(root, "ready", "r")
+    _threaded(root, "inbox", "other", tags="[slack:C0123ABCD/1.1]")
+    assert find_thread([root], frozenset({KEY})).id == "r"
+
+
+def test_find_thread_takes_the_first_root_that_holds_the_key(tmp_path):
+    first = make_inbox(tmp_path / "one", {})
+    second = make_inbox(tmp_path / "two", {})
+    _threaded(second, "inbox", "later")
+    assert find_thread([first, second], frozenset({KEY})).root == second
+    _threaded(first, "inbox", "sooner")
+    assert find_thread([first, second], frozenset({KEY})).root == first
+
+
+def test_find_thread_without_a_key_or_a_holder_finds_nothing(tmp_path):
+    root = make_inbox(tmp_path, {})
+    _threaded(root, "inbox", "a")
+    assert find_thread([root], frozenset()) is None
+    assert find_thread([root], frozenset({"slack:C0123ABCD/9.9"})) is None

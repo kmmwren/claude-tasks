@@ -52,8 +52,15 @@ def to_ts(segment: str) -> str:
     return f"{digits[:-6]}.{digits[-6:]}"
 
 
+THREAD_KEY_PREFIX = "slack:"
+
+
 def thread_key(channel: str, thread_ts: str) -> str:
-    return f"slack:{channel}/{thread_ts}"
+    return f"{THREAD_KEY_PREFIX}{channel}/{thread_ts}"
+
+
+def is_thread_key(tag: str) -> bool:
+    return tag.startswith(THREAD_KEY_PREFIX)
 
 
 def asks_to_park(direction: str, note: str) -> bool:

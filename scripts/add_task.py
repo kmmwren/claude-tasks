@@ -13,7 +13,9 @@ A ready/ or blocked/ brief is refused without one of them; an inbox/ brief may l
 A capture whose fingerprint (normalised title plus the sources it cites) matches a brief already
 in the queue is a repeat: --on-duplicate merge (default) adds it to that brief as a log line and,
 when it carries new context, a note; refuse files nothing and exits 1; file captures it anyway.
-Either way the output says which brief it matched. A ready/ brief is a plain write too, so it carries
+A capture tagged `slack:<channel>/<thread_ts>` is matched first by that key against the active briefs of this
+root and of every root in $CLAUDE_TASKS_ROOTS, whatever its title, and merges where the key's brief lives.
+Either way the output says which brief it matched, and which queue when that is not the one being filed to. A ready/ brief is a plain write too, so it carries
 `unchecked: <date>`: the next triage run merges it into an earlier brief it repeats and closes it on
 evidence it is finished, as it does a brief it promotes, then drops the mark. Stdlib only.
 
@@ -43,7 +45,7 @@ import re
 import sys
 
 from _concurrency import atomic_write, require_lock, reserve_name
-from _paths import COMMENT_START, TASK_DIRS, require_queue, resolve_root
+from _paths import COMMENT_START, TASK_DIRS, known_roots, require_queue, resolve_root
 from deps import (
     CONFIRMED_KEY,
     PROBE_KEY,
@@ -54,7 +56,7 @@ from deps import (
     probe_gaps,
 )
 from exit_basis import require_parking
-from fingerprint import Fingerprint, Located, find_duplicate
+from fingerprint import Fingerprint, Located, find_duplicate, find_thread, thread_keys
 from git_sync import sync_commit as _sync_commit
 from readiness import (
     PLACEHOLDER_CONTEXT,
@@ -235,8 +237,15 @@ _none_
 """
 
 
-def where(found: Located) -> str:
-    return f"{found.folder}/{found.id}.md"
+def where(found: Located, filing_root: pathlib.Path) -> str:
+    """The brief's path in its queue, naming the queue when it is not the one being filed to."""
+    path = f"{found.folder}/{found.id}.md"
+    return path if found.root == filing_root else f"{path} (in {found.root})"
+
+
+def prior_capture(root: pathlib.Path, tags: list[str], fingerprint: Fingerprint) -> Located | None:
+    """The brief a capture repeats: the one holding its Slack thread key in any queue, else its fingerprint twin."""
+    return find_thread(known_roots(root), thread_keys(tags)) or find_duplicate(root, fingerprint)
 
 
 def add_note(text: str, note: str) -> str:
@@ -251,10 +260,8 @@ def merged_text(text: str, provenance: Provenance, context: str, today: str) -> 
     return f"{noted.rstrip()}\n{today}: repeat capture by {provenance} merged here.\n"
 
 
-def merge_into(
-    root: pathlib.Path, found: Located, provenance: Provenance, context: str, today: str
-) -> None:
-    with require_lock(root):
+def merge_into(found: Located, provenance: Provenance, context: str, today: str) -> None:
+    with require_lock(found.root):
         atomic_write(found.path, merged_text(found.path.read_text(), provenance, context, today))
 
 
@@ -395,18 +402,20 @@ def main(argv: list[str] | None = None) -> None:
     repeat = (
         None
         if a.on_duplicate == "file"
-        else find_duplicate(
-            root, Fingerprint.of_text(render_brief("pending", a, status, context, today))
+        else prior_capture(
+            root, a.tags, Fingerprint.of_text(render_brief("pending", a, status, context, today))
         )
     )
     if repeat and a.on_duplicate == "refuse":
-        sys.exit(f"duplicate of {where(repeat)}")
+        sys.exit(f"duplicate of {where(repeat, root)}")
     if repeat:
-        merge_into(root, repeat, a.provenance, context, today)
-        print(f"merged into {where(repeat)}")
+        merge_into(repeat, a.provenance, context, today)
+        print(f"merged into {where(repeat, root)}")
         if not a.no_sync:
             _sync_commit(
-                f"brief({repeat.id}): repeat capture merged ({a.source})", root, ids=[repeat.id]
+                f"brief({repeat.id}): repeat capture merged ({a.source})",
+                repeat.root,
+                ids=[repeat.id],
             )
         return
     # Atomically claim a unique filename BEFORE writing, so two sessions capturing the

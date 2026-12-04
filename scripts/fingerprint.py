@@ -13,10 +13,11 @@ Stdlib only.
 import dataclasses
 import pathlib
 import re
+from collections.abc import Iterable, Iterator
 
-from deps import fm, read_briefs
+from deps import fm, parse_list, read_briefs
 from readiness import EXECUTION_LOG, raw_title
-from slack_links import permalink_key
+from slack_links import is_thread_key, permalink_key
 from triage_brief import FRONTMATTER, UNCHECKED
 from triage_sources import GH_ISSUE, cited_sources
 
@@ -59,6 +60,7 @@ class Located:
     id: str
     folder: str
     path: pathlib.Path
+    root: pathlib.Path
     created: str
     unchecked: bool = False
 
@@ -73,19 +75,40 @@ class Located:
         return self.folder == "inbox", self.unchecked, self.created, self.id
 
 
-def index(root: pathlib.Path) -> dict[Fingerprint, list[Located]]:
-    """Every active brief grouped by fingerprint, the one to keep first in each group."""
-    groups: dict[Fingerprint, list[Located]] = {}
+def active_briefs(root: pathlib.Path) -> Iterator[tuple[Located, str]]:
+    """Each active brief in `root` with its text."""
     for folder in ACTIVE_FOLDERS:
         for path, text in read_briefs(root / folder):
             fields = fm(text)
-            where = Located(
-                path.stem, folder, path, fields.get("created", ""), bool(fields.get(UNCHECKED))
-            )
-            groups.setdefault(Fingerprint.of_text(text), []).append(where)
+            created, unchecked = fields.get("created", ""), bool(fields.get(UNCHECKED))
+            yield Located(path.stem, folder, path, root, created, unchecked), text
+
+
+def index(root: pathlib.Path) -> dict[Fingerprint, list[Located]]:
+    """Every active brief grouped by fingerprint, the one to keep first in each group."""
+    groups: dict[Fingerprint, list[Located]] = {}
+    for where, text in active_briefs(root):
+        groups.setdefault(Fingerprint.of_text(text), []).append(where)
     return {fp: sorted(members, key=lambda m: m.rank) for fp, members in groups.items()}
 
 
 def find_duplicate(root: pathlib.Path, fingerprint: Fingerprint) -> Located | None:
     """The brief a new capture with this fingerprint repeats, if any."""
     return next(iter(index(root).get(fingerprint, [])), None)
+
+
+def thread_keys(tags: Iterable[str]) -> frozenset[str]:
+    return frozenset(filter(is_thread_key, tags))
+
+
+def find_thread(roots: Iterable[pathlib.Path], keys: frozenset[str]) -> Located | None:
+    """The active brief carrying a Slack thread key in the first of `roots` that holds one, as the key is the thread's one identity whatever the title or queue."""
+    for root in roots if keys else ():
+        held = [
+            where
+            for where, text in active_briefs(root)
+            if keys & set(parse_list(fm(text).get("tags", "")))
+        ]
+        if held:
+            return min(held, key=lambda m: m.rank)
+    return None

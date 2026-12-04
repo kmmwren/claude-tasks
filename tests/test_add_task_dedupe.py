@@ -1,5 +1,7 @@
 """Tests for add_task.py capture dedupe: a repeat of an existing brief is merged, refused or filed."""
 
+import os
+
 import add_task
 import init_queue
 import pytest
@@ -100,3 +102,102 @@ def test_a_brief_without_a_notes_section_gains_one():
         add_task.add_note("# T\n\nbody\n", "extra")
         == "# T\n\nbody\n\n## Notes / open questions\n\nextra\n"
     )
+
+
+THREAD = "slack:C0BM267PP0B/1796329207.839799"
+OTHER_THREAD = "slack:C0BM267PP0B/1796329999.000100"
+
+
+def thread_args(title, tag=THREAD):
+    return ["--title", title, "--context", "Seen in the thread.", "--tags", tag]
+
+
+@pytest.fixture
+def two_queues(tmp_path, monkeypatch):
+    first = init_queue.init_queue(tmp_path / "a", name="first")
+    second = init_queue.init_queue(tmp_path / "b", name="second")
+    monkeypatch.setenv("CLAUDE_TASKS_ROOTS", f"{first}{os.pathsep}{second}")
+    return first, second
+
+
+def test_a_capture_of_a_thread_under_another_title_merges_into_its_brief_in_the_same_root(
+    queue, capsys
+):
+    capture(queue, args=thread_args("CTO lessons on Lite"))
+    capsys.readouterr()
+    capture(queue, args=thread_args("Lite and ERO show confidence"))
+    assert capsys.readouterr().out.strip() == "merged into inbox/cto-lessons-on-lite.md"
+    assert files(queue) == ["cto-lessons-on-lite.md"]
+
+
+def test_a_capture_of_a_thread_merges_into_its_brief_in_another_root(two_queues, capsys):
+    first, second = two_queues
+    capture(first, args=thread_args("CTO lessons on Lite"))
+    capsys.readouterr()
+    capture(second, args=thread_args("Lite and ERO show confidence"))
+    out = capsys.readouterr().out.strip()
+    assert out == f"merged into inbox/cto-lessons-on-lite.md (in {first})"
+    assert files(first) == ["cto-lessons-on-lite.md"]
+    assert files(second) == []
+    log = (first / "inbox" / "cto-lessons-on-lite.md").read_text().rsplit("## Execution log", 1)[1]
+    assert "repeat capture by claude merged here" in log
+
+
+def test_a_thread_capture_into_another_root_commits_in_the_root_that_holds_the_brief(
+    two_queues, monkeypatch
+):
+    first, second = two_queues
+    committed = []
+    monkeypatch.setattr(add_task, "_sync_commit", lambda msg, root, ids: committed.append(root))
+    add_task.main([*thread_args("CTO lessons on Lite"), "--root", str(first), "--no-sync"])
+    add_task.main([*thread_args("Another title"), "--root", str(second)])
+    assert committed == [first]
+
+
+def test_a_thread_capture_prefers_the_brief_in_its_own_root(two_queues, capsys):
+    first, second = two_queues
+    capture(first, args=thread_args("CTO lessons on Lite"))
+    capture(second, "--on-duplicate", "file", args=thread_args("Lite and ERO show confidence"))
+    capsys.readouterr()
+    capture(second, args=thread_args("A third title"))
+    assert capsys.readouterr().out.strip() == "merged into inbox/lite-and-ero-show-confidence.md"
+
+
+def test_refuse_names_the_other_root_holding_the_thread(two_queues):
+    first, second = two_queues
+    capture(first, args=thread_args("CTO lessons on Lite"))
+    with pytest.raises(SystemExit) as stop:
+        capture(second, "--on-duplicate", "refuse", args=thread_args("Another title"))
+    assert stop.value.code == f"duplicate of inbox/cto-lessons-on-lite.md (in {first})"
+    assert files(second) == []
+
+
+def test_file_ignores_a_thread_held_in_another_root(two_queues):
+    first, second = two_queues
+    capture(first, args=thread_args("CTO lessons on Lite"))
+    capture(second, "--on-duplicate", "file", args=thread_args("Another title"))
+    assert files(second) == ["another-title.md"]
+
+
+def test_a_different_thread_is_not_a_duplicate_whatever_its_root(two_queues):
+    first, second = two_queues
+    capture(first, args=thread_args("CTO lessons on Lite"))
+    capture(second, args=thread_args("Another title", OTHER_THREAD))
+    assert files(second) == ["another-title.md"]
+
+
+def test_a_closed_brief_does_not_hold_its_thread(two_queues):
+    first, second = two_queues
+    capture(first, args=thread_args("CTO lessons on Lite"))
+    (first / "inbox" / "cto-lessons-on-lite.md").rename(first / "done" / "cto-lessons-on-lite.md")
+    capture(second, args=thread_args("Another title"))
+    assert files(second) == ["another-title.md"]
+
+
+def test_a_root_outside_the_list_is_not_searched(tmp_path, monkeypatch):
+    first = init_queue.init_queue(tmp_path / "a", name="first")
+    second = init_queue.init_queue(tmp_path / "b", name="second")
+    monkeypatch.setenv("CLAUDE_TASKS_ROOTS", str(second))
+    capture(first, args=thread_args("CTO lessons on Lite"))
+    capture(second, args=thread_args("Another title"))
+    assert files(second) == ["another-title.md"]

@@ -8,6 +8,11 @@
   branch neither blocks the push nor moves.
 
 ### Added
+- **A Slack capture merges into the brief that holds its thread, in any queue.** `add_task.py` matches a capture
+  tagged `slack:<channel>/<thread_ts>` against the active briefs carrying that tag in its own root and every
+  root in `CLAUDE_TASKS_ROOTS`, whatever the title, and merges there (lock and sync commit on that brief's
+  root); the title-and-sources fingerprint stays the fallback. The tests no longer inherit the developer's
+  `CLAUDE_TASKS_ROOTS`.
 - **A git pre-commit hook runs the done backstop on a hand `git commit`.** `githooks/pre-commit` execs
   `scripts/pre_commit.py`, which applies `done_guard`'s own rules to the briefs staged as added or renamed into
   done/ or parked/ and refuses the commit with the backstop's message. `git_sync` points a queue repo's
