@@ -47,7 +47,9 @@ _FOLD = re.compile(
 )
 # These closed_reason labels only name a basis; the evidence, successor or reason they promise is checked apart.
 _LABEL_ONLY = frozenset({"evidence", "superseded", "wont-do", CRITERIA_BASIS})
-EXPIRED = "expired"  # a question closed on its default, as against ANSWERED by her
+EXPIRED = "expired"
+# The store outcomes for a question that closed on its default, as against ANSWERED by her.
+ON_DEFAULT = frozenset({EXPIRED, "decided"})
 # questions_store.NO_DEFAULT: what an expired question holds when it named no default answer.
 NO_DEFAULT = (
     "No answer yet: do not take the step this asks about; carry on with the rest of the work."
@@ -132,15 +134,15 @@ class Briefs:
         )
 
     def expired_unanswered(self, brief_id: str) -> bool:
-        """True for a question that ran out with no default answer: no work was claimed, none gamed."""
+        """True for a question closed on its default with no default answer: no work was claimed, none gamed."""
         read = self._read(brief_id)
-        return read is not None and read[1].get("outcome") == EXPIRED and _no_answer(read[0])
+        return read is not None and read[1].get("outcome") in ON_DEFAULT and _no_answer(read[0])
 
     @staticmethod
     def _answered(text: str, fields: dict[str, str]) -> bool:
-        """An expired question counts as answered only when a real default answer stood."""
+        """A question closed on its default counts as answered only when a real default answer stood."""
         outcome = fields.get("outcome")
-        return outcome == ANSWERED or (outcome == EXPIRED and not _no_answer(text))
+        return outcome == ANSWERED or (outcome in ON_DEFAULT and not _no_answer(text))
 
     def _fold_exists(self, brief_id: str, text: str) -> bool:
         """True when the log names another brief that carries the work (in any queue when `project:`)."""

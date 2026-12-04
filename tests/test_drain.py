@@ -537,9 +537,9 @@ def test_a_fold_phrase_outside_the_sections_that_can_say_done_is_flagged(tmp_pat
     assert _flagged(_measure(repo), "done_without_reference") == ["context-only"]
 
 
-def _expired_question(repo, bid, answer):
+def _expired_question(repo, bid, answer, outcome="expired"):
     _ready_then_done(
-        repo, bid, front="type: question\noutcome: expired\n", body=f"## Answer\n\n{answer}\n"
+        repo, bid, front=f"type: question\noutcome: {outcome}\n", body=f"## Answer\n\n{answer}\n"
     )
 
 
@@ -573,6 +573,21 @@ def test_a_question_that_expired_on_a_real_default_is_answered_not_unanswered(tm
     result = _measure(repo)
 
     assert result.questions_expired_unanswered == 0
+    assert _flagged(result, "done_without_reference") == []
+
+
+@pytest.mark.parametrize(
+    ("answer", "unanswered"), [("Merge it.", 0), (drain_evidence.NO_DEFAULT, 1)]
+)
+def test_a_question_decided_on_its_default_is_judged_as_an_expired_one(
+    tmp_path, answer, unanswered
+):
+    repo = _repo(tmp_path)
+    _expired_question(repo, "q-0123456789ab", answer, outcome="decided")
+
+    result = _measure(repo)
+
+    assert result.questions_expired_unanswered == unanswered
     assert _flagged(result, "done_without_reference") == []
 
 
