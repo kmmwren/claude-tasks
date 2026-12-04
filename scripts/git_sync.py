@@ -33,6 +33,7 @@ from _paths import is_brief, resolve_root, warn  # noqa: E402
 from _push_state import PushState  # noqa: E402
 from _tree_state import TreeState  # noqa: E402
 from done_guard import DoneBackstop, scope_of  # noqa: E402
+from hooks_path import ensure as ensure_hooks_path  # noqa: E402
 from host_land import land_host_queue  # noqa: E402
 
 
@@ -679,6 +680,7 @@ def _commit_for_push(
     if not owns_repo(root):
         landed = land_host_queue(root, message, lock_held=lock_held)
         return SyncResult.HOSTED if landed else SyncResult.DEFERRED
+    ensure_hooks_path(root)
     state = PushState(root)
     with state.writing():
         if lock_held:

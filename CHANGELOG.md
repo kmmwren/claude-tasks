@@ -7,6 +7,13 @@
   worktree detached and sets the `wip/tasks-<slug>` upstream on the host, so a stale worktree holding that
   branch neither blocks the push nor moves.
 
+### Added
+- **A git pre-commit hook runs the done backstop on a hand `git commit`.** `githooks/pre-commit` execs
+  `scripts/pre_commit.py`, which applies `done_guard`'s own rules to the briefs staged as added or renamed into
+  done/ or parked/ and refuses the commit with the backstop's message. `git_sync` points a queue repo's
+  `core.hooksPath` at `githooks/` when it is unset or names a directory that no longer exists (`hooks_path.py`);
+  a hooksPath that names a live directory, or a hook already in `.git/hooks`, is left alone with a warning.
+
 ### Changed
 - **The commit backstop enforces the same basis as `move_brief`.** `DoneBackstop` returns, to the folder it
   came from, a brief newly filed in done/ with an open criterion or with no criteria and no `closed_reason:`

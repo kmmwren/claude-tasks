@@ -185,6 +185,19 @@ class Reverted:
         )
 
 
+@dataclass(frozen=True)
+class Refused:
+    """One brief staged into done/ or parked/ without its basis, as the commit hook reports it."""
+
+    rel: str
+    rule: ExitRule
+    refusal: Refusal
+
+    @property
+    def message(self) -> str:
+        return f"{self.rel}: not {self.rule.folder}, {self.refusal.log}. {self.refusal.fix}"
+
+
 class DoneBackstop:
     """Before a commit, move each brief newly filed in done/ or parked/ without its basis back where it came from."""
 
@@ -198,13 +211,42 @@ class DoneBackstop:
         ).stdout
         return [p for p in out.split("\0") if p]
 
+    def _staged_in(self, folder: str) -> set[str]:
+        return {
+            p
+            for p in self._git(
+                "diff",
+                "-z",
+                "--cached",
+                "--relative",
+                "--name-only",
+                "--diff-filter=AR",
+                "--",
+                folder,
+            )
+            if p.endswith(".md") and p.count("/") == 1
+        }
+
     def _new_in(self, folder: str) -> list[str]:
         """Briefs added or renamed into `folder` that HEAD does not hold: untracked, or staged as an add or rename."""
         untracked = self._git("ls-files", "-z", "--others", "--exclude-standard", "--", folder)
-        staged = self._git(
-            "diff", "-z", "--cached", "--relative", "--name-only", "--diff-filter=AR", "--", folder
-        )
-        return sorted(p for p in {*untracked, *staged} if p.endswith(".md") and p.count("/") == 1)
+        loose = {p for p in untracked if p.endswith(".md") and p.count("/") == 1}
+        return sorted(loose | self._staged_in(folder))
+
+    def _staged_text(self, rel: str) -> str:
+        """The brief as the commit will record it, which can differ from the working tree."""
+        return subprocess.run(
+            ["git", "-C", str(self.root), "show", f":{rel}"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+
+    def staged_refusals(self) -> list[Refused]:
+        """Each brief the index adds or renames into done/ or parked/ without its basis; the tree is left as it is."""
+        found = ((rule, rel) for rule in RULES for rel in sorted(self._staged_in(rule.folder)))
+        checked = ((rule, rel, rule.refusal(self._staged_text(rel))) for rule, rel in found)
+        return [Refused(rel, rule, refusal) for rule, rel, refusal in checked if refusal]
 
     def _vacated(self, name: str, rule: ExitRule) -> str:
         """The open folder `name` was removed from (a deletion not yet committed), else the rule's fallback."""
