@@ -664,6 +664,10 @@ class SyncResult(enum.Enum):
     )
     HOSTED = "hosted"  # a queue inside another repo, landed on that repo's origin wip branch
 
+    def __bool__(self) -> bool:
+        """Refuse a truth test: `if result` would read DEFERRED as done, so callers compare with `is`."""
+        raise TypeError(f"{self!r} has no truth value; compare it with `is SyncResult.<member>`")
+
 
 def _commit_for_push(
     message: str,
