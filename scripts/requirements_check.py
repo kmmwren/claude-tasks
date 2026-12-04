@@ -8,13 +8,17 @@ The register is `<queue-dir>/requirements.md`, or the queue's parent directory's
 is a project's `.tasks/`. Exit 0 when every check passes, 1 with one line per problem, 2 when
 there is no queue or register to check. It fails when:
 
-  * a requirement id has no brief citing it in `requirements: [ids]` (withdrawn ones are exempt);
+  * a requirement id has no brief citing it in `requirements: [ids]`, nor a `routed/` pointer to a brief
+    that moved to another queue (withdrawn ones are exempt);
   * a brief cites an id the register does not contain;
   * a table register's Briefs column and the briefs' `requirements:` fields disagree;
   * a brief that cites requirements has no checkbox criteria;
-  * a brief in done/ has an unticked criterion.
+  * a brief in done/ that cites requirements has an unticked criterion, unless it closed on a stated
+    basis (wont-do, superseded, evidence) that explains why the criteria stay open.
 
-Stdlib only; vendor it with `_paths.py`, `deps.py` and `requirements_register.py` to run it in CI.
+A done/ brief that cites no requirement is outside the register; `done_guard` owns the general rule
+for those. Stdlib only; vendor it with `_paths.py`, `deps.py`, `exit_basis.py` and
+`requirements_register.py` to run it in CI.
 """
 
 import pathlib
@@ -23,7 +27,8 @@ import sys
 from dataclasses import dataclass, field
 
 from _paths import TASK_DIRS, is_queue, strip_comment
-from deps import read_briefs
+from deps import fm, read_briefs
+from exit_basis import has_closing_basis, is_closed_question
 from requirements_register import ID_PATTERN, parse_register, register_path
 
 _FRONTMATTER = re.compile(r"^---\n(.*?)\n---\n?(.*)$", re.DOTALL)
@@ -41,6 +46,7 @@ class Brief:
     cited: list[str] = field(default_factory=list)
     criteria: int = 0
     unticked: int = 0
+    closing_basis: bool = False
 
     @property
     def name(self) -> str:
@@ -73,6 +79,7 @@ def load_briefs(queue: pathlib.Path) -> list[Brief]:
     for folder in TASK_DIRS:
         for path, text in read_briefs(queue / folder):
             match = _FRONTMATTER.match(text)
+            fields = fm(text)
             header, body = (match[1], match[2]) if match else (text, text)
             section = _CRITERIA_SECTION.search(body)
             marks = _CRITERION.findall(section[1] if section else body)
@@ -83,9 +90,23 @@ def load_briefs(queue: pathlib.Path) -> list[Brief]:
                     cited_ids(header),
                     criteria=len(marks),
                     unticked=_CRITERION.findall(body).count(" "),
+                    closing_basis=has_closing_basis(fields) or is_closed_question(fields),
                 )
             )
     return briefs
+
+
+def routed_claims(queue: pathlib.Path) -> list[tuple[str, list[str]]]:
+    """The ids a brief routed to another queue still covers: its `routed/` pointer carries `requirements:`.
+
+    The criteria live in the destination queue, so the pointer is a claim only and gets no criteria check.
+    """
+    claims = []
+    for pointer in sorted((queue / "routed").glob("*.md")):
+        match = _FRONTMATTER.match(pointer.read_text())
+        if match and (ids := cited_ids(match[1])):
+            claims.append((f"routed/{pointer.stem}", ids))
+    return claims
 
 
 def check(queue: str | pathlib.Path) -> list[str]:
@@ -94,9 +115,9 @@ def check(queue: str | pathlib.Path) -> list[str]:
     known = {r.id for r in requirements}
     briefs = load_briefs(queue)
     claimed: dict[str, set[str]] = {}
-    for b in briefs:
-        for i in b.cited:
-            claimed.setdefault(i, set()).add(b.name)
+    for name, ids in [(b.name, b.cited) for b in briefs] + routed_claims(queue):
+        for i in ids:
+            claimed.setdefault(i, set()).add(name)
     problems: list[str] = []
     for r in requirements:
         if not r.withdrawn and not claimed.get(r.id):
@@ -117,7 +138,7 @@ def check(queue: str | pathlib.Path) -> list[str]:
         problems += [f"{b.name} names unknown requirement {i}" for i in b.cited if i not in known]
         if b.cited and not b.criteria:
             problems.append(f"{b.name} cites requirements but has no `- [ ]` criteria")
-        if b.folder == "done" and b.unticked:
+        if b.folder == "done" and b.cited and b.unticked and not b.closing_basis:
             problems.append(f"{b.name} is in done/ with {b.unticked} unticked criteria")
     return problems
 

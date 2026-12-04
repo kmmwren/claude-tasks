@@ -231,6 +231,51 @@ def test_unticked_checkbox_anywhere_in_a_done_brief_fails(queue):
     assert requirements_check.check(queue) == ["a is in done/ with 1 unticked criteria"]
 
 
+def test_done_brief_citing_no_requirement_is_outside_the_register(queue):
+    reg.append_items(queue, [item()])
+    brief(queue, "ready", "a", ["PL-R001"], ["- [ ] one"])
+    (queue / "done" / "old.md").write_text(
+        "---\nid: old\n---\n\n## Success criteria\n- [ ] never ticked\n"
+    )
+    assert requirements_check.check(queue) == []
+
+
+@pytest.mark.parametrize("basis", ["closed_reason: wont-do", "closed_reason: superseded"])
+def test_done_brief_closed_on_a_stated_basis_may_leave_criteria_unticked(queue, basis):
+    reg.append_items(queue, [item()])
+    (queue / "done" / "b.md").write_text(
+        f"---\nid: b\n{basis}\nrequirements: [PL-R001]\n---\n\n## Success criteria\n- [ ] two\n"
+    )
+    assert requirements_check.check(queue) == []
+
+
+def test_closed_reason_criteria_is_no_basis_for_unticked_criteria(queue):
+    reg.append_items(queue, [item()])
+    (queue / "done" / "b.md").write_text(
+        "---\nid: b\nclosed_reason: criteria\nrequirements: [PL-R001]\n---\n\n"
+        "## Success criteria\n- [ ] two\n"
+    )
+    assert requirements_check.check(queue) == ["b is in done/ with 1 unticked criteria"]
+
+
+def test_a_routed_pointer_naming_the_id_covers_it(queue):
+    reg.append_items(queue, [item()])
+    (queue / "routed").mkdir()
+    (queue / "routed" / "moved.md").write_text(
+        "---\nid: moved\nrouted-to: other\nrequirements: [PL-R001]\n---\n\nMoved.\n"
+    )
+    assert requirements_check.check(queue) == []
+
+
+def test_a_routed_pointer_without_the_id_does_not_cover_it(queue):
+    reg.append_items(queue, [item()])
+    (queue / "routed").mkdir()
+    (queue / "routed" / "moved.md").write_text("---\nid: moved\nrouted-to: other\n---\n\nMoved.\n")
+    assert requirements_check.check(queue) == [
+        "PL-R001 has no brief: add `requirements: [PL-R001]` to a brief with criteria"
+    ]
+
+
 def test_brief_with_requirements_but_no_criteria_fails(queue):
     reg.append_items(queue, [item()])
     (queue / "ready" / "a.md").write_text(
