@@ -184,3 +184,16 @@ def installed_launcher(tmp_path: pathlib.Path) -> pathlib.Path:
     script.write_text("#!/bin/sh\n")
     script.chmod(0o755)
     return script
+
+
+class OfflineSources:
+    """LiveSources with a fixed set of live references and no lookup that could lack a login."""
+
+    def __init__(self, live: frozenset[str] = frozenset()) -> None:
+        self._live = live
+
+    def __call__(self, source: str) -> bool:
+        return source in self._live
+
+    def unverified(self, source: str) -> bool:
+        return False

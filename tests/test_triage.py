@@ -16,21 +16,12 @@ from triage_enrich import Basis, Fill
 from triage_events import PrMerged, World
 from triage_sources import PrState
 
-from tests.queue_helpers import inbox_text, installed_launcher, make_inbox
+from tests.queue_helpers import OfflineSources, inbox_text, installed_launcher, make_inbox
 
 BC = triage.BriefClass
 READY = dict(goal="Ship it.", criteria=("It ships.",), blocked_by="[]")
-LIVE = {"o/r#1", "o/r#2"}.__contains__
-
-
-class OfflineSources:
-    """LiveSources with a fixed set of live references and no lookup that could lack a login."""
-
-    def __call__(self, source: str) -> bool:
-        return LIVE(source)
-
-    def unverified(self, source: str) -> bool:
-        return False
+LIVE_REFS = frozenset({"o/r#1", "o/r#2"})
+LIVE = LIVE_REFS.__contains__
 
 
 GATE = triage.Gate(LIVE)
@@ -109,7 +100,7 @@ def test_progress_logs_each_batch(tmp_path, capsys):
 
 @pytest.fixture
 def offline(monkeypatch):
-    monkeypatch.setattr(triage, "LiveSources", lambda root, prs: OfflineSources())
+    monkeypatch.setattr(triage, "LiveSources", lambda root, prs: OfflineSources(LIVE_REFS))
 
 
 def test_main_prints_the_dry_run_report(tmp_path, capsys, offline):
