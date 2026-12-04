@@ -14,6 +14,18 @@ from tests.queue_helpers import inbox_text, make_inbox
 
 LIVE = {"o/r#1"}.__contains__
 GATE = triage.Gate(LIVE)
+
+
+class FixedLiveSources:
+    """LiveSources over a fixed set, every lookup made with a login, so nothing is unverified."""
+
+    def __call__(self, source: str) -> bool:
+        return LIVE(source)
+
+    def unverified(self, source: str) -> bool:
+        return False
+
+
 WAITING = "This waits for o/r#9 to land before anyone starts."
 
 
@@ -119,7 +131,7 @@ def test_main_says_once_that_no_quota_ended_the_calls_and_reports_how_many_it_sk
     tmp_path, capsys, monkeypatch
 ):
     _no_quota(monkeypatch)
-    monkeypatch.setattr(triage, "LiveSources", lambda root, prs=None: LIVE)
+    monkeypatch.setattr(triage, "LiveSources", lambda root, prs=None: FixedLiveSources())
     briefs = {f"b{i}": inbox_text(f"b{i}", title=f"Fix o/r#1 {i}") for i in range(4)}
     root = make_inbox(tmp_path, briefs)
     with pytest.raises(SystemExit) as stop:
