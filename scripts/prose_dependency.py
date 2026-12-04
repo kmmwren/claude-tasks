@@ -35,6 +35,8 @@ WAIT_PHRASE = re.compile(
     r"((?:\s+\S+){1,4})",
     re.I,
 )
+CLAUSE_BREAK = re.compile(r";|(?<=[.!?])\s+")
+SUBJECT_FILLER = {"is", "are", "currently", "still", "now"}
 AWAITING_APPROVAL = re.compile(
     r"\bawaiting\s+(?:(?:her|his|their)\s+)?(?:approval|go-ahead|sign-?off)\b", re.I
 )
@@ -117,17 +119,44 @@ def after_merge_wait(line: str, known: set[str], merged: set[str]) -> str | None
     return m.group(0) if future or UNCHECKED_CRITERION.match(line) else None
 
 
-def waits_in_prose(line: str, known: set[str], merged: set[str], humans: bool = True) -> str | None:
-    """The phrase in `line` that makes the brief wait on a PR, brief or (when `humans`) a person."""
-    after = after_merge_wait(line, known, merged)
-    if after:
-        return after
-    for m in WAIT_PHRASE.finditer(line):
+def clause_subject(before: str) -> str:
+    """The word that opens the wait in `before` (the clause text ahead of the wait phrase), else empty."""
+    words = before.split()
+    while words and words[-1].lower() in SUBJECT_FILLER:
+        words.pop()
+    return words[-1].strip("`'\"()[],.;:") if words else ""
+
+
+def about_other_brief(before: str, known: set[str], own: str) -> bool:
+    """A wait whose subject is a different brief is that brief's dependency, recorded on that brief."""
+    subject = clause_subject(before)
+    return subject in known and subject != own
+
+
+def wait_in_clause(
+    clause: str, known: set[str], merged: set[str], humans: bool, own: str
+) -> str | None:
+    """The first wait phrase in one clause that is this brief's own, so a wait never spans a `;`."""
+    for m in WAIT_PHRASE.finditer(clause):
+        if about_other_brief(clause[: m.start()], known, own):
+            continue
         tokens = m.group(1).split()
         if any(names_work(t, known, merged) or (humans and names_human(t)) for t in tokens):
             return m.group(0).strip(" .;:(*-")
+    return None
+
+
+def waits_in_prose(
+    line: str, known: set[str], merged: set[str], humans: bool = True, own: str = ""
+) -> str | None:
+    """The phrase in `line` that makes brief `own` wait on a PR, brief or (when `humans`) a person."""
+    after = after_merge_wait(line, known, merged)
+    if after:
+        return after
+    waits = (wait_in_clause(c, known, merged, humans, own) for c in CLAUSE_BREAK.split(line))
+    found = next(filter(None, waits), None)
     awaiting = AWAITING_APPROVAL.search(line) if humans else None
-    return awaiting.group(0) if awaiting else None
+    return found or (awaiting.group(0) if awaiting else None)
 
 
 def declares_dependency(b: Brief) -> bool:
@@ -161,7 +190,9 @@ def wait_in_lines(b: Brief, known: set[str], lines: list[str]) -> str | None:
         return None
     merged = merged_numbers(lines)
     humans = b.fields.get("autonomy") == "full"
-    return next(filter(None, (waits_in_prose(ln, known, merged, humans) for ln in lines)), None)
+    return next(
+        filter(None, (waits_in_prose(ln, known, merged, humans, b.id) for ln in lines)), None
+    )
 
 
 def first_wait(b: Brief, known: set[str]) -> str | None:
