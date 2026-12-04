@@ -13,10 +13,11 @@ Stdlib only.
 import dataclasses
 import enum
 import pathlib
+import re
 from collections.abc import Callable, Iterator, Mapping, Sequence
 
 from fingerprint import normal_title
-from readiness import criteria_marks, only_generic_criteria, raw_title
+from readiness import criteria_marks, only_generic_criteria, raw_title, real_goal
 from supersession import Successors, significant_tokens
 from triage_brief import InboxBrief, load_folder
 from triage_close import DONE, Move, Reason
@@ -30,6 +31,7 @@ SIBLING_FOLDERS = (
 )  # later folders win, so an open sibling takes the merge before a finished one
 HEAD_CHARS = 2048  # enough of a brief to hold its frontmatter title
 DOMAIN = "domain"
+_WORD = re.compile(r"[a-z0-9]+")
 
 
 class Defect(enum.StrEnum):
@@ -39,10 +41,33 @@ class Defect(enum.StrEnum):
 
 
 @dataclasses.dataclass(frozen=True)
+class Goal:
+    """The words of a brief's Goal; two goals are one piece of work when one holds every word of the other."""
+
+    words: frozenset[str]
+
+    @classmethod
+    def of(cls, text: str) -> "Goal":
+        return cls(frozenset(_WORD.findall(real_goal(text).lower())))
+
+    def repeats(self, other: "Goal") -> bool:
+        """A substituted word makes distinct work; an empty goal is a subset of any, so it repeats."""
+        return self.words <= other.words or other.words <= self.words
+
+
+@dataclasses.dataclass(frozen=True)
 class Sibling:
     id: str
     folder: str
     path: pathlib.Path
+
+    @property
+    def goal(self) -> Goal:
+        """Empty when the file moved after the folder was listed, which keeps the stem match a duplicate."""
+        try:
+            return Goal.of(self.path.read_text(encoding="utf-8", errors="replace"))
+        except FileNotFoundError:
+            return Goal(frozenset())
 
 
 @dataclasses.dataclass(frozen=True)
@@ -160,9 +185,9 @@ class Quality:
 
     def _duplicate(self, brief: InboxBrief, folder: str) -> Finding | None:
         sibling = self.siblings.of(brief, folder)
-        if sibling is None:
+        if sibling is None or not Goal.of(brief.text).repeats(sibling.goal):
             return None
-        detail = f"repeats {sibling.folder}/{sibling.id} by id stem or title"
+        detail = f"repeats {sibling.folder}/{sibling.id} by id stem or title and goal"
         return Finding(brief, folder, Defect.DUPLICATE, detail, sibling)
 
     def _generic(self, brief: InboxBrief, folder: str) -> Finding | None:

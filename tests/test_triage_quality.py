@@ -116,3 +116,37 @@ def test_a_repeat_of_a_done_brief_that_holds_its_criterion_is_closed_on_that_evi
     assert move is not None and triage_close.settle_moves([move], root, TODAY).landed == [move]
     closed = (root / "done" / "rotate-keys-2.md").read_text()
     assert "work finished in done/rotate-keys" in closed and "- [ ]" not in closed
+
+
+def _with_goal(text: str, goal: str) -> str:
+    return text.replace("Do it.", goal)
+
+
+def _duplicate_pair(tmp_path: pathlib.Path, new_goal: str, ready_goal: str) -> dict[str, Defect]:
+    root = make_inbox(tmp_path, {"rotate-keys-2": _with_goal(_brief("rotate-keys-2"), new_goal)})
+    _file(root, "ready", "rotate-keys", _with_goal(_brief("rotate-keys"), ready_goal))
+    return _held(_vet(root))
+
+
+def test_a_same_stem_brief_with_a_substituted_goal_word_is_distinct_work(tmp_path):
+    held = _duplicate_pair(
+        tmp_path, "Stop it: fork, or record why.", "Stop it: general-purpose, or record why."
+    )
+    assert held == {}
+
+
+def test_a_same_stem_brief_whose_goal_drops_a_word_is_a_duplicate(tmp_path):
+    held = _duplicate_pair(tmp_path, "Cut hook cost against baseline.", "Cut Hook cost.")
+    assert held == {"rotate-keys-2": Defect.DUPLICATE}
+
+
+def test_a_same_stem_brief_with_an_identical_goal_is_a_duplicate(tmp_path):
+    held = _duplicate_pair(tmp_path, "Stop the copy hook.", "Stop the copy hook.")
+    assert held == {"rotate-keys-2": Defect.DUPLICATE}
+
+
+def test_a_ready_brief_with_an_empty_goal_is_still_a_duplicate_of_its_stem_sibling(tmp_path):
+    root = make_inbox(tmp_path, {})
+    _file(root, "ready", "rotate-keys", _with_goal(_brief("rotate-keys"), "Stop the copy hook."))
+    _file(root, "ready", "rotate-keys-2", _with_goal(_brief("rotate-keys-2"), "# TODO"))
+    assert [f.brief.id for f in recheck(root, None).findings] == ["rotate-keys-2"]

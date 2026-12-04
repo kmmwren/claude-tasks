@@ -52,6 +52,13 @@ def section(body: str, name: str) -> str:
     return m.group(1).strip() if m else ""
 
 
+def real_goal(text: str) -> str:
+    """The brief's Goal text, empty when it is absent, add_task's placeholder or a template stub."""
+    text = _HTML_COMMENT.sub("", text)
+    goal = section(text, "Goal")
+    return "" if goal == placeholder_goal(raw_title(text)) or _STUB.fullmatch(goal) else goal
+
+
 def missing_ready_fields(goal: str, criteria: Sequence[str], context: str) -> list[str]:
     """Names from READY_FIELDS that are empty, in READY_FIELDS order."""
     present = {"goal": goal.strip(), "criteria": criteria, "context": context.strip()}
@@ -94,10 +101,9 @@ def only_generic_criteria(text: str) -> bool:
 def brief_missing_fields(text: str) -> list[str]:
     """READY_FIELDS a brief's text leaves empty or at add_task's placeholder."""
     text = _HTML_COMMENT.sub("", text)
-    title = raw_title(text)
-    goal, context = section(text, "Goal"), section(text, "Context")
+    context = section(text, "Context")
     return missing_ready_fields(
-        "" if goal == placeholder_goal(title) or _STUB.fullmatch(goal) else goal,
+        real_goal(text),
         [c for c, _ in criteria_marks(text)],
         "" if context == PLACEHOLDER_CONTEXT or _STUB.fullmatch(context) else context,
     )
