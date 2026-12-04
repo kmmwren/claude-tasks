@@ -446,6 +446,15 @@ def test_a_supersession_counts_only_when_the_named_brief_exists(tmp_path):
     assert _flagged(_measure(repo), "done_without_reference") == ["dangling"]
 
 
+def test_a_supersession_counts_when_the_named_brief_was_routed_away(tmp_path):
+    repo = _repo(tmp_path)
+    (repo / "routed").mkdir()
+    (repo / "routed" / "carrier.md").write_text("pointer\n")
+    _ready_then_done(repo, "old", front="superseded_by: [carrier]\n")
+
+    assert _flagged(_measure(repo), "done_without_reference") == []
+
+
 def _closed_the_way_transition_records_it(successors):
     """The closing frontmatter `transition.py move ... done --superseded-by` writes, as the drain must read it."""
     return "".join(

@@ -147,16 +147,19 @@ class Briefs:
     def _fold_exists(self, brief_id: str, text: str) -> bool:
         """True when the log names another brief that carries the work (in any queue when `project:`)."""
         return any(
-            project or (target != brief_id and (target in self._paths or self._routed(target)))
-            for project, target in _FOLD.findall(text)
+            project or self._carries(brief_id, target) for project, target in _FOLD.findall(text)
         )
+
+    def _carries(self, brief_id: str, target: str) -> bool:
+        """True when `target` is another brief, in a state folder or routed away, that can carry the work."""
+        return target != brief_id and (target in self._paths or self._routed(target))
 
     def _routed(self, brief_id: str) -> bool:
         """A routed brief leaves a pointer stub in routed/, which is not a state folder."""
         return (self.root / "routed" / f"{brief_id}.md").exists()
 
     def _supersession_exists(self, brief_id: str, value: str) -> bool:
-        return any(t != brief_id and t in self._paths for t in _ID_TOKEN.findall(value))
+        return any(self._carries(brief_id, t) for t in _ID_TOKEN.findall(value))
 
 
 def _no_answer(text: str) -> bool:
