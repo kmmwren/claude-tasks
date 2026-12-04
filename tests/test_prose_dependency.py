@@ -166,3 +166,45 @@ def test_a_reviewed_declaration_silences_a_prose_wait(tmp_path):
 def test_an_unreviewed_empty_blocked_by_still_reports_a_prose_wait(tmp_path):
     body = "## Goal\n\nacme-api#5464 after #5449 merges\n"
     assert _kinds(tmp_path, body, status="ready", blocked_by="[]") == [PROSE]
+
+
+LITE_SENTENCE = (
+    "cve-exposure-block is blocked by m7-4-device-findings-child-table and "
+    "kev-exploitability-enrichment-reconcile-lites-central; "
+    "ui-newly-exploited-home-tile is blocked by cve-exposure-block."
+)
+LITE_IDS = {
+    "cve-exposure-block",
+    "m7-4-device-findings-child-table",
+    "kev-exploitability-enrichment-reconcile-lites-central",
+    "ui-newly-exploited-home-tile",
+}
+
+
+def test_a_wait_belonging_to_other_briefs_is_not_this_briefs_dependency():
+    own = "which-threat-intel-intake-briefs-to"
+    known = LITE_IDS | {own}
+    assert prose_dependency.waits_in_prose(LITE_SENTENCE, known, set(), own=own) is None
+
+
+@pytest.mark.parametrize("verb", ["is blocked by", "is currently blocked on", "waits on"])
+def test_a_clause_whose_subject_is_another_brief_is_not_reported(tmp_path, verb):
+    body = f"## Context\n\nother {verb} done-one; done-one {verb} other.\n"
+    assert _kinds(tmp_path, body) == []
+
+
+@pytest.mark.parametrize(
+    "sentence", ["This is blocked by other.", "Blocked by other.", "Waits on other."]
+)
+def test_a_wait_with_no_subject_is_reported(tmp_path, sentence):
+    assert _kinds(tmp_path, f"## Context\n\n{sentence}\n") == [PROSE]
+
+
+@pytest.mark.parametrize("sentence", ["b is blocked by other.", "b waits on other."])
+def test_a_wait_whose_subject_is_the_briefs_own_id_is_reported(tmp_path, sentence):
+    assert _kinds(tmp_path, f"## Context\n\n{sentence}\n") == [PROSE]
+
+
+def test_a_later_clause_with_no_subject_is_still_this_briefs_wait(tmp_path):
+    body = "## Context\n\nother is blocked by done-one; it is still blocked by other.\n"
+    assert _kinds(tmp_path, body) == [PROSE]
