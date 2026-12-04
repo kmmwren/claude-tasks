@@ -10,12 +10,14 @@ from collections.abc import Mapping
 
 CLOSED_REASON = "closed_reason"
 CLOSED_EVIDENCE = "closed_evidence"
+# The successors a superseded close names, which `drain_evidence` checks exist.
+SUPERSEDED_BY = "superseded_by"
 PARKED_REASON = "parked_reason"
 REVISIT = "revisit"
 # `criteria` says the ticked list is the evidence, so it is no basis for a brief that has no list.
 CRITERIA_BASIS = "criteria"
-# Each pair is dropped when the brief leaves the folder that wrote it, so a reopened brief carries no stale reason.
-LEAVING_DONE = (CLOSED_REASON, CLOSED_EVIDENCE)
+# Each tuple is dropped when the brief leaves the folder that wrote it, so a reopened brief carries no stale reason.
+LEAVING_DONE = (CLOSED_REASON, CLOSED_EVIDENCE, SUPERSEDED_BY)
 LEAVING_PARKED = (PARKED_REASON, REVISIT)
 # A question brief closes by the store recording its outcome and when, not by ticking criteria.
 QUESTION = "question"

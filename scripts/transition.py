@@ -90,6 +90,7 @@ from exit_basis import (
     LEAVING_DONE,
     LEAVING_PARKED,
     PARKED_REASON,
+    SUPERSEDED_BY,
     is_closed_question,
     require_parking,
 )
@@ -413,11 +414,12 @@ def _carry_criteria(brief_id: str, text: str, successor_ids: list[str], root: pa
 def _closing_fields(
     settle_with: str | None, superseded_by: list[str] | None, wont_do: str | None
 ) -> dict[str, str]:
-    """The `closed_reason:` (and evidence) the basis a brief closes on records; a won't-do is never a completion."""
+    """The `closed_reason:` (and evidence or successors) the basis a brief closes on records; a won't-do is never a completion."""
     if wont_do:
         return {CLOSED_REASON: "wont-do", CLOSED_EVIDENCE: wont_do}
     if superseded_by:
-        return {CLOSED_REASON: "superseded"}
+        successors = ", ".join(dict.fromkeys(superseded_by))
+        return {CLOSED_REASON: "superseded", SUPERSEDED_BY: f"[{successors}]"}
     if settle_with:
         return {CLOSED_REASON: "evidence", CLOSED_EVIDENCE: settle_with}
     return {CLOSED_REASON: CRITERIA_BASIS}

@@ -1,3 +1,18 @@
+## 2026-12-04 superseded closes record their successor
+
+Brief: `~/work-tasks/ready/superseded-closes-record-their-successor-in.md`.
+
+1. **Outcome check.** `drain.py` stops reporting a brief closed with `transition.py move <id> done --superseded-by X` as "moved to done with no reference to the work" when X exists. `tests/test_drain.py` builds the closing frontmatter from `transition._closing_fields` and flags the brief only when its successor is missing; `tests/test_done_guard.py` proves the field is written and dropped on reopening, each test failing with its source line reverted.
+2. **True constraints.** A brief reaching done must be checkable (decisions/2026-11-17-capture-stays-fast-hygiene-runs-async.md), and the drain numbers are what she reads (decisions/2026-12-03-drain-questions-reach-her-via-marvin-and-guided-session.md), so an honest supersession must not read as unreferenced.
+3. **Check first.** In `~/work-tasks/done`, 60 briefs have `closed_reason: superseded` and 3 carry `superseded_by`.
+4. **Already exists.** `transition._closing_fields`, `exit_basis.LEAVING_DONE`, `deps.parse_list` and `drain_evidence.has_reference`, which already reads `superseded_by`. The writer is extended to match the reader; the reader is unchanged.
+5. **Cheapest experiment.** Move a scratch brief to done with `--superseded-by` and run `drain.py` over it.
+6. **Waiting.** None; claude-tasks lands by direct push to main.
+7. **Interface.** A `superseded_by: [a, b]` frontmatter key on superseded closes; no new flags. Additive.
+8. **Cost.** One more frontmatter line per superseded close.
+9. **Risk.** Low. The key is dropped when a brief leaves done, and the 57 existing superseded closes without it stay flagged until backfilled. Full autonomy.
+10. **Capture.** The `done_without_reference` count in the `drain.py` health number and the tests.
+
 ## 2026-12-03 maintain can run promotion only
 
 Brief: `~/work-tasks/in-progress/project-queue-hygiene-runs-from-maintain.md`.

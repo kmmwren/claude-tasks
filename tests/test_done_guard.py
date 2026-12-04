@@ -5,6 +5,7 @@ import pathlib
 import git_sync
 import pytest
 import transition
+from deps import parse_list
 from done_guard import (
     DoneBackstop,
     NoClosingBasisError,
@@ -176,6 +177,26 @@ def test_superseded_by_records_closed_reason_superseded(queue):
     put(queue, "ready", "new-three", "- [ ] work landed on main through the merge queue")
     transition.move_brief("old-three", "done", queue, superseded_by=["new-three"])
     assert fields_of(queue, "old-three")["closed_reason"] == "superseded"
+
+
+def test_superseded_by_records_each_successor_once_in_the_order_given(queue):
+    put(queue, "ready", "old-five", OPEN)
+    for successor in ("new-b", "new-a"):
+        put(queue, "ready", successor, "- [ ] work landed on main through the merge queue")
+    transition.move_brief("old-five", "done", queue, superseded_by=["new-b", "new-a", "new-b"])
+    got = fields_of(queue, "old-five")
+    assert got["superseded_by"] == "[new-b, new-a]"
+    assert parse_list(got["superseded_by"]) == ["new-b", "new-a"]
+
+
+def test_reopening_a_superseded_brief_drops_its_successors(queue):
+    put(queue, "ready", "old-six", OPEN)
+    put(queue, "ready", "new-six", "- [ ] work landed on main through the merge queue")
+    transition.move_brief("old-six", "done", queue, superseded_by=["new-six"])
+    assert "superseded_by" in fields_of(queue, "old-six")
+    transition.move_brief("old-six", "ready", queue)
+    got = transition.fm((queue / "ready" / "old-six.md").read_text())
+    assert "superseded_by" not in got
 
 
 def test_wont_do_closes_with_its_reason_and_ticks_criteria_as_not_done(queue):

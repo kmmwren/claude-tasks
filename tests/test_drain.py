@@ -8,6 +8,7 @@ import subprocess
 import drain
 import drain_evidence
 import pytest
+import transition
 
 from tests.queue_helpers import brief_text
 from tests.test_git_sync import git
@@ -443,6 +444,30 @@ def test_a_supersession_counts_only_when_the_named_brief_exists(tmp_path):
     _ready_then_done(repo, "dangling", front="superseded_by: nobody-filed-this\n")
 
     assert _flagged(_measure(repo), "done_without_reference") == ["dangling"]
+
+
+def _closed_the_way_transition_records_it(successors):
+    """The closing frontmatter `transition.py move ... done --superseded-by` writes, as the drain must read it."""
+    return "".join(
+        f"{k}: {v}\n" for k, v in transition._closing_fields(None, successors, None).items()
+    )
+
+
+def test_a_superseded_close_transition_wrote_counts_when_its_successor_exists(tmp_path):
+    repo = _repo(tmp_path)
+    _file(repo, "carrier", _ago(5), folder="parked")
+    _ready_then_done(repo, "old", front=_closed_the_way_transition_records_it(["carrier"]))
+
+    assert _flagged(_measure(repo), "done_without_reference") == []
+
+
+def test_a_superseded_close_transition_wrote_is_flagged_when_its_successor_is_missing(tmp_path):
+    repo = _repo(tmp_path)
+    _ready_then_done(
+        repo, "old", front=_closed_the_way_transition_records_it(["nobody-filed-this"])
+    )
+
+    assert _flagged(_measure(repo), "done_without_reference") == ["old"]
 
 
 def test_a_brief_superseded_by_itself_is_flagged(tmp_path):
