@@ -1,10 +1,12 @@
 """Tests for triage_questions.py: a search's question reaches the store, and its answer comes back."""
 
+import triage
+from git_sync import SyncResult
 from triage_brief import NOTES, InboxBrief
 from triage_questions import Asked, State, question_blockers, store_poster, with_blockers
 from triage_questions import _store as load_store
 
-from tests.queue_helpers import inbox_text
+from tests.queue_helpers import inbox_text, make_inbox
 
 TODAY = "2026-12-03"
 
@@ -106,3 +108,50 @@ def test_a_note_is_added_once_and_earlier_notes_are_kept(tmp_path):
 def test_a_note_replaces_the_none_placeholder(tmp_path):
     noted = _brief(tmp_path, notes="_none_").with_note("- Asked: Which?")
     assert "_none_" not in noted.text and "- Asked: Which?" in noted.text
+
+
+def _asked_queue(tmp_path, answer, outcome="answered", **parent):
+    """A queue whose parent waits on q-x, a question closed with `answer`; the parent's other fields are given."""
+    extra = "blocked_by: []\nblockers: [q-x]\n"
+    text = inbox_text("parent", title="Clear down open PRs", extra=extra, **parent)
+    root = make_inbox(tmp_path, {"parent": text})
+    _question(root, "done", "q-x", answer)
+    path = root / "done" / "q-x.md"
+    path.write_text(path.read_text().replace("status: done", f"status: done\noutcome: {outcome}"))
+    return root
+
+
+def _tick(root, monkeypatch):
+    monkeypatch.setattr(triage, "sync_commit", lambda *a, **kw: SyncResult.COMMITTED)
+    gate = triage.Gate({"o/r#2"}.__contains__)
+    return triage.run(triage.Options(root, True, gate, None, 5, 1, None, "2026-12-03"))
+
+
+GROUNDED = dict(context="Per o/r#2.", criteria=("It is merged.",))
+
+
+def test_an_answer_fills_a_stub_goal_and_the_parent_promotes_on_the_same_tick(
+    tmp_path, monkeypatch
+):
+    root = _asked_queue(tmp_path, "Merge o/r#2, then close the rest.", **GROUNDED)
+    _tick(root, monkeypatch)
+    assert not (root / "inbox" / "parent.md").exists()
+    promoted = (root / "ready" / "parent.md").read_text()
+    assert "## Goal\n\nMerge o/r#2, then close the rest." in promoted
+
+
+def test_an_answer_that_leaves_the_gate_failing_keeps_the_parent_in_the_inbox_and_names_why(
+    tmp_path, monkeypatch, capsys
+):
+    root = _asked_queue(tmp_path, "Merge it.")
+    _tick(root, monkeypatch)
+    assert not (root / "ready" / "parent.md").exists()
+    assert "## Goal\n\nMerge it." in (root / "inbox" / "parent.md").read_text()
+    assert "parent: answer folded, still missing context" in capsys.readouterr().err
+
+
+def test_a_default_that_stood_is_not_her_answer_and_fills_nothing(tmp_path, monkeypatch):
+    root = _asked_queue(tmp_path, "close", outcome="expired", **GROUNDED)
+    _tick(root, monkeypatch)
+    assert not (root / "ready" / "parent.md").exists()
+    assert "## Goal\n\n# TODO" in (root / "inbox" / "parent.md").read_text()

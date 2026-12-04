@@ -21,6 +21,13 @@ _CRITERION = re.compile(r"^\s*[-*]\s*\[(?P<mark>[ xX])\]\s*(?P<text>.+?)\s*$", r
 _HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 # Templates write these where a field is still to be filled in.
 _STUB = re.compile(r"#*\s*(?:todo|tbd)\.?", re.IGNORECASE)
+# Criteria that restate "the request is handled" and so check nothing; a brief whose every criterion
+# is one of these has no way to be shown done. Matched whole, ignoring case and a trailing full stop.
+GENERIC_CRITERIA = (
+    re.compile(r"the request in the message is done or answered"),
+    re.compile(r"each ask above is done or tracked(?: in the kept session)?"),
+    re.compile(r"the (?:task|request|work) is (?:done|complete|completed|finished)"),
+)
 
 
 def placeholder_goal(title: str) -> str:
@@ -70,6 +77,18 @@ def all_criteria_ticked(text: str) -> bool:
     """At least one real success criterion, and every one of them ticked."""
     marks = criteria_marks(text)
     return bool(marks) and all(ticked for _, ticked in marks)
+
+
+def is_generic_criterion(text: str) -> bool:
+    """Whether the criterion matches one of GENERIC_CRITERIA."""
+    normal = " ".join(text.lower().split()).rstrip(".")
+    return any(pattern.fullmatch(normal) for pattern in GENERIC_CRITERIA)
+
+
+def only_generic_criteria(text: str) -> bool:
+    """At least one real criterion, and every one of them generic."""
+    marks = criteria_marks(text)
+    return bool(marks) and all(is_generic_criterion(c) for c, _ in marks)
 
 
 def brief_missing_fields(text: str) -> list[str]:

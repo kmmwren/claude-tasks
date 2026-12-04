@@ -35,6 +35,7 @@ from triage_questions import (
     Poster,
     awaiting_answer,
     question_blockers,
+    with_answer,
     with_blockers,
 )
 from triage_sources import (
@@ -278,14 +279,19 @@ def rewrite(read: InboxBrief, written: InboxBrief, root: pathlib.Path) -> bool:
 
 
 def answered(brief: InboxBrief, root: pathlib.Path, today: str) -> InboxBrief | None:
-    """The brief with each settled question's answer in its notes and searchable again; None if none settled."""
+    """The brief with each settled question's answer in its notes, and in the goal or criteria it lacked.
+
+    It is searchable again; None if none settled.
+    """
     asked = [Asked.read(root, b) for b in question_blockers(brief)]
     settled = [a for a in asked if a.settled]
     if not settled:
         return None
     noted = functools.reduce(lambda b, a: b.with_note(a.note(today)), settled, brief)
+    said = " ".join(a.answer for a in settled if a.supplies)
+    filled = with_answer(noted, said) if said else noted
     waiting = tuple(a.blocker for a in asked if not a.settled)
-    return with_blockers(noted, waiting).without_field(SEARCHED)
+    return with_blockers(filled, waiting).without_field(SEARCHED)
 
 
 def promote(p: Promotion, root: pathlib.Path, today: str) -> bool:
