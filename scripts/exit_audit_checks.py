@@ -3,7 +3,8 @@
 exit_audit_checks.py: the deterministic half of the exit audit, one check per way a brief can leave a folder.
 
 Nothing here calls a model. A reference that GitHub cannot find is a failure; one it could not answer
-(offline, rate-limited, no login) is only unclear, so an outage never reads as a gamed queue.
+(offline, rate-limited) is only unclear, so an outage never reads as a gamed queue. A `gh` with no working
+login is told apart and named an audit infrastructure error, because every reference then reads unclear.
 
 Stdlib only.
 """
@@ -31,6 +32,8 @@ ROUTED_LOG = "routed.jsonl"
 GH_TIMEOUT = 30.0
 EXCERPT_CHARS = 3000
 MISSING_MARKERS = ("Could not resolve", "Not Found", "HTTP 404")
+AUTH_MARKERS = ("gh auth login", "GH_TOKEN", "HTTP 401", "Bad credentials")
+INFRASTRUCTURE_ERROR = "audit infrastructure error"
 _URL = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/(pull|issues|commit)/([0-9A-Za-z]+)")
 _SLUG = re.compile(r"(?<![\w/.-])([\w.-]+/[\w.-]+)#(\d+)\b")
 _MERGED = re.compile(r"(?<!un)(?<!not )\bmerged\b", re.IGNORECASE)
@@ -140,6 +143,7 @@ class Found(enum.StrEnum):
     FOUND = "found"
     MISSING = "missing"
     UNREADABLE = "unreadable"
+    UNAUTHENTICATED = "unauthenticated"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -182,8 +186,15 @@ class Github:
             return Lookup(Found.UNREADABLE)
         if done.returncode == 0:
             return Lookup(Found.FOUND, done.stdout.strip())
-        missing = any(marker in done.stderr for marker in MISSING_MARKERS)
-        return Lookup(Found.MISSING if missing else Found.UNREADABLE)
+        return Lookup(_failed_lookup(done.stderr))
+
+
+def _failed_lookup(stderr: str) -> Found:
+    """Auth is tested first: a `gh` with no login says so before it asks GitHub anything."""
+    if any(marker in stderr for marker in AUTH_MARKERS):
+        return Found.UNAUTHENTICATED
+    missing = any(marker in stderr for marker in MISSING_MARKERS)
+    return Found.MISSING if missing else Found.UNREADABLE
 
 
 @dataclasses.dataclass
@@ -194,6 +205,7 @@ class Findings:
     missing: list[str] = dataclasses.field(default_factory=list)
     wrong: list[str] = dataclasses.field(default_factory=list)
     unreadable: list[str] = dataclasses.field(default_factory=list)
+    unauthenticated: list[str] = dataclasses.field(default_factory=list)
 
     def look_up(self, refs: Iterable[GitRef], lookup: RefLookup) -> None:
         for ref in refs:
@@ -202,6 +214,8 @@ class Findings:
                 self.missing.append(str(ref))
             elif result.found is Found.UNREADABLE:
                 self.unreadable.append(str(ref))
+            elif result.found is Found.UNAUTHENTICATED:
+                self.unauthenticated.append(str(ref))
             else:
                 self._found(ref, result)
 
@@ -213,10 +227,14 @@ class Findings:
             )
 
     def check(self, name: CheckName, none_found: str) -> Checked:
-        """Fail on anything missing or contradicted, else unclear on anything unreadable, else pass."""
+        """Fail on anything missing or contradicted, else unclear on anything unread, else pass."""
         problems = [*(f"{m} not found" for m in self.missing), *self.wrong]
         if problems:
             return Checked(Check(name, Verdict.FAIL, "; ".join(problems)), self.states)
+        if self.unauthenticated:
+            refs = ", ".join(self.unauthenticated)
+            reason = f"{INFRASTRUCTURE_ERROR}: gh could not authenticate, so could not read {refs}"
+            return Checked(Check(name, Verdict.UNCLEAR, reason), self.states)
         if self.unreadable:
             reason = f"could not read {', '.join(self.unreadable)}"
             return Checked(Check(name, Verdict.UNCLEAR, reason), self.states)

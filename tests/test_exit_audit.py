@@ -242,6 +242,38 @@ def test_github_lookup_is_read_only_and_tri_state() -> None:
     )
 
 
+NO_LOGIN = (
+    "To get started with GitHub CLI, please run:  gh auth login\n"
+    "Alternatively, populate the GH_TOKEN environment variable with a GitHub API authentication token.\n"
+)
+
+
+@pytest.mark.parametrize(
+    "stderr", [NO_LOGIN, "HTTP 401: Bad credentials (https://api.github.com/)"]
+)
+def test_a_gh_that_cannot_authenticate_is_told_apart_from_a_missing_reference(stderr: str) -> None:
+    class Done:
+        returncode, stdout = 4, ""
+
+    Done.stderr = stderr  # type: ignore[attr-defined]
+    lookup = Github(lambda *_a, **_k: Done())(GitRef("o/r", RefKind.PULL, "7"))
+    assert lookup.found is Found.UNAUTHENTICATED
+
+
+def test_an_auth_failure_is_reported_as_an_audit_infrastructure_error_not_a_plain_unclear() -> None:
+    text = brief("a", "- [x] Done (o/r#7 merged)")
+    result = check_references(text, stub(**{"7": Lookup(Found.UNAUTHENTICATED)})).check
+    assert result.verdict is Verdict.UNCLEAR
+    assert result.reason.startswith("audit infrastructure error: gh could not authenticate")
+    assert "o/r#7" in result.reason
+
+
+def test_a_missing_reference_still_fails_when_another_could_not_be_authenticated() -> None:
+    text = brief("a", "- [x] Done (o/r#7 and o/r#8 merged)")
+    lookups = {"7": Lookup(Found.UNAUTHENTICATED), "8": Lookup(Found.MISSING)}
+    assert check_references(text, stub(**lookups)).check.verdict is Verdict.FAIL
+
+
 def test_citations_resolve_and_decisions_may_cite_nothing() -> None:
     cited = brief("p", log=SEARCH_LOG).replace("\nc\n", "\nSee o/r#4 and ~/nowhere/at/all.md\n")
     assert check_citations(cited, "p", stub(), lambda s: True).check.verdict is Verdict.PASS

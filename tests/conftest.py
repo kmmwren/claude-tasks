@@ -81,3 +81,11 @@ def vanish_on_first_read(monkeypatch):
         monkeypatch.setattr(type(path), "read_text", read_text)
 
     return arm
+
+
+@pytest.fixture(autouse=True)
+def _no_ambient_github_token(monkeypatch):
+    """A tick's child environment would read the developer's ~/.credentials and ask `gh`; a test that wants a token patches its own."""
+    import hygiene
+
+    monkeypatch.setattr(hygiene, "with_github_token", dict)

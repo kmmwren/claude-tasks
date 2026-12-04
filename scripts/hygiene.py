@@ -26,6 +26,7 @@ from collections.abc import Callable, Mapping, Sequence
 
 from _paths import warn
 from claim import Claim, Lease, Outcome
+from gh_auth import with_github_token
 from hygiene_lease import HygieneLeaser
 from maintain_capacity import has_capacity, switch_home
 from maintain_report import Report, ReportKind
@@ -191,8 +192,11 @@ class Engine:
         )
 
     def child_env(self) -> dict[str, str]:
-        """Every step resolves the queue from the environment, so they all act on the same one."""
-        return {**os.environ, "CLAUDE_TASKS_DIR": str(self.where.root)}
+        """Every step resolves the queue from the environment, so they all act on the same one.
+
+        launchd starts the run without a `gh` login, so the steps that read GitHub get a token here.
+        """
+        return {**with_github_token(os.environ), "CLAUDE_TASKS_DIR": str(self.where.root)}
 
 
 class StepOutcome(enum.Enum):
