@@ -6,7 +6,7 @@ from collections.abc import Sequence
 import triage
 import triage_close
 from triage_brief import load_inbox
-from triage_quality import Defect, Quality, Siblings, Vetted, recheck
+from triage_quality import Defect, Goal, Quality, Sibling, Siblings, Vetted, recheck
 from triage_route import Placement, RouterPlan
 
 from tests.queue_helpers import inbox_text, make_inbox
@@ -150,3 +150,29 @@ def test_a_ready_brief_with_an_empty_goal_is_still_a_duplicate_of_its_stem_sibli
     _file(root, "ready", "rotate-keys", _with_goal(_brief("rotate-keys"), "Stop the copy hook."))
     _file(root, "ready", "rotate-keys-2", _with_goal(_brief("rotate-keys-2"), "# TODO"))
     assert [f.brief.id for f in recheck(root, None).findings] == ["rotate-keys-2"]
+
+
+def test_a_sibling_that_vanished_after_the_folder_was_listed_has_an_empty_goal(tmp_path):
+    assert Sibling("gone", "ready", tmp_path / "gone.md").goal == Goal(frozenset())
+
+
+def _ready_pair(tmp_path: pathlib.Path) -> pathlib.Path:
+    root = make_inbox(tmp_path, {})
+    _file(root, "ready", "rotate-keys", _brief("rotate-keys"))
+    _file(root, "ready", "rotate-keys-2", _brief("rotate-keys-2", criteria=OTHER))
+    return root
+
+
+def test_a_recheck_folds_a_repeat_of_an_open_ready_brief_whatever_its_criteria(tmp_path):
+    rechecked = recheck(_ready_pair(tmp_path), None)
+
+    assert [(m.brief_id, m.survivor) for m in rechecked.folds] == [("rotate-keys-2", "rotate-keys")]
+
+
+def test_a_recheck_reports_its_counts_and_each_defective_brief(tmp_path):
+    rechecked = recheck(_ready_pair(tmp_path), None)
+
+    assert rechecked.text().splitlines() == [
+        "recheck of 2 ready briefs: duplicate 1, generic-criteria 0, unrouted 0",
+        f"  rotate-keys-2: duplicate: {rechecked.findings[0].detail}",
+    ]

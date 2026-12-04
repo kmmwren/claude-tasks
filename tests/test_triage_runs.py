@@ -1,5 +1,6 @@
 """triage_runs: each applied triage run leaves one line that drain.py can sum, and a dry run leaves none."""
 
+import datetime as dt
 import json
 
 import triage
@@ -45,6 +46,15 @@ def test_a_queue_that_cannot_take_the_line_loses_the_line_not_the_run(tmp_path, 
     triage_runs.record_run(tmp_path, triage.Report())
 
     assert "cannot record this run" in capsys.readouterr().err
+
+
+def test_a_runs_file_that_cannot_be_read_counts_no_runs_and_warns(tmp_path, capsys):
+    (tmp_path / triage_runs.RUNS_FILE).mkdir(parents=True)
+
+    totals = triage_runs.totals(tmp_path, {dt.date(2026, 12, 3)})
+
+    assert totals == triage_runs.RunTotals()
+    assert "no runs counted" in capsys.readouterr().err
 
 
 def test_the_search_counts_of_a_report_reach_the_line(tmp_path):

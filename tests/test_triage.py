@@ -641,3 +641,48 @@ def test_a_waiting_brief_comes_back_out_when_its_pr_merges(tmp_path, synced):
     merged = lambda repo, n: PrState.MERGED  # noqa: E731
     assert unblock.release_unblocked(root, today="2026-12-05", check=merged) == ["cap"]
     assert (root / "ready" / "cap.md").exists()
+
+
+def _ready_copy(root, bid: str) -> None:
+    text = inbox_text(bid, context="Per o/r#2.", **READY)
+    (root / "ready" / f"{bid}.md").write_text(text.replace("status: inbox", "status: ready"))
+
+
+def _repeated_ready(tmp_path):
+    root = make_inbox(tmp_path, {})
+    for bid in ("rotate-keys", "rotate-keys-2"):
+        _ready_copy(root, bid)
+    return root
+
+
+def test_main_recheck_reports_the_repeats_and_changes_nothing_without_apply(
+    tmp_path, capsys, synced, offline
+):
+    root = _repeated_ready(tmp_path)
+
+    triage.main(["recheck", "--root", str(root)])
+
+    assert "recheck of 2 ready briefs: duplicate 1" in capsys.readouterr().out
+    assert (root / "ready" / "rotate-keys-2.md").exists() and synced == []
+
+
+def test_main_recheck_apply_folds_the_repeat_and_commits_it(tmp_path, capsys, synced, offline):
+    root = _repeated_ready(tmp_path)
+
+    triage.main(["recheck", "--apply", "--root", str(root)])
+
+    assert capsys.readouterr().out.splitlines()[-1] == "folded 1 of 1 repeats"
+    assert not (root / "ready" / "rotate-keys-2.md").exists()
+    assert (root / "ready" / "rotate-keys.md").exists()
+    assert synced == [["rotate-keys", "rotate-keys-2"]]
+
+
+def test_a_brief_held_for_a_quality_defect_is_named_on_stderr_with_its_defect(
+    tmp_path, capsys, offline
+):
+    root = make_inbox(tmp_path, {"rotate-keys-2": QUEUE["filed"].replace("filed", "rotate-keys-2")})
+    _ready_copy(root, "rotate-keys")
+
+    triage.main(["promote", "--dry-run", "--root", str(root)])
+
+    assert "triage: rotate-keys-2: held in inbox (duplicate)" in capsys.readouterr().err

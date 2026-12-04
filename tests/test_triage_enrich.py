@@ -155,6 +155,12 @@ def test_a_waiting_fill_carries_the_typed_event_and_its_blocker_not_the_models_l
     assert fill.blocked_by == ("pr:o/r#7",)
 
 
+def test_a_fill_naming_a_basis_the_gate_does_not_know_is_unsettled():
+    item = dict(id="b", goal="G", criteria=["C"], context="Waits.", blocked_by=[])
+    fill = parse_fills({"briefs": [item | {"basis": "guessing", "question": ""}]}, {"b"})["b"]
+    assert fill.basis is Basis.ASK
+
+
 @pytest.mark.parametrize(
     "wait",
     [

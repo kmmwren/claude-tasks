@@ -106,6 +106,16 @@ def test_an_event_is_named_by_its_own_reference_only():
     assert not BriefDone("dep").mentioned_in("after dep-1 is done")
 
 
+def test_a_brief_event_is_named_by_a_path_to_its_own_brief_only():
+    dep = BriefDone("dep-1")
+    assert dep.names("done/dep-1.md") and dep.names("see ready/dep-1.md")
+    assert not dep.names("done/dep-2.md") and not dep.names("dep-1")
+
+
+def test_a_date_event_is_named_by_no_source():
+    assert not DateArrives(datetime.date(2026, 12, 20)).names("2026-12-20")
+
+
 def test_a_date_must_come_from_the_filed_brief_not_the_fill():
     day = DateArrives(datetime.date(2026, 12, 20))
     assert day.cited("wait until 2026-12-20", "") and not day.cited("", "wait until 2026-12-20")

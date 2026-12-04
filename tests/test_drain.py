@@ -1076,3 +1076,26 @@ def test_a_directory_git_cannot_read_exits_2_with_a_message_never_green(tmp_path
     assert code == 2
     assert out.out == ""
     assert out.err.startswith("drain: git log failed")
+
+
+def test_an_uncommitted_brief_that_cannot_be_decoded_stops_the_measure_never_green(tmp_path):
+    repo = _repo(tmp_path)
+    (repo / "inbox" / "garbled.md").write_bytes(b"\xff\xfe not utf-8")
+
+    with pytest.raises(drain.DrainError, match="cannot read .*garbled.md"):
+        _measure(repo)
+
+
+def test_a_routing_log_that_cannot_be_read_stops_the_evidence_never_green(tmp_path):
+    (tmp_path / "routed.jsonl").mkdir()
+
+    with pytest.raises(drain_evidence.DrainError, match="cannot read .*routed.jsonl"):
+        drain_evidence.recorded_ids(tmp_path)
+
+
+def test_a_done_brief_that_cannot_be_decoded_stops_the_evidence_never_green(tmp_path):
+    repo = _repo(tmp_path)
+    (repo / "done" / "garbled.md").write_bytes(b"\xff\xfe not utf-8")
+
+    with pytest.raises(drain_evidence.DrainError, match="cannot read .*garbled.md"):
+        drain_evidence.Briefs(repo).basis("garbled")
