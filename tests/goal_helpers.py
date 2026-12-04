@@ -33,7 +33,12 @@ milestones = ["m3"]
 
 
 def brief(
-    bid: str, *, status: str = "ready", parent: str = "", milestone: str = "", blocked_by: str = "[]"
+    bid: str,
+    *,
+    status: str = "ready",
+    parent: str = "",
+    milestone: str = "",
+    blocked_by: str = "[]",
 ) -> str:
     return f"""---
 id: {bid}
@@ -79,4 +84,6 @@ def goal_queue(
 def route(queue: pathlib.Path, bid: str, to: str) -> None:
     """Leave the stub a routed brief leaves behind in `queue`."""
     (queue / "routed").mkdir(exist_ok=True)
-    (queue / "routed" / f"{bid}.md").write_text(f"---\nid: {bid}\nrouted-to: {to}\nrouted-on: 2026-11-27\n---\n\nMoved.\n")
+    (queue / "routed" / f"{bid}.md").write_text(
+        f"---\nid: {bid}\nrouted-to: {to}\nrouted-on: 2026-11-27\n---\n\nMoved.\n"
+    )

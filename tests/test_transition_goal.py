@@ -27,7 +27,19 @@ def host(tmp_path, monkeypatch):
 
 
 def claim(queue, brief_id, *extra):
-    transition.main(["move", brief_id, "in-progress", "--root", str(queue), "--no-sync", "--assignee", "me", *extra])
+    transition.main(
+        [
+            "move",
+            brief_id,
+            "in-progress",
+            "--root",
+            str(queue),
+            "--no-sync",
+            "--assignee",
+            "me",
+            *extra,
+        ]
+    )
 
 
 def bound(host):
@@ -73,7 +85,9 @@ def test_a_move_without_an_assignee_binds_nothing(host):
 def test_a_move_to_another_state_binds_nothing(host):
     queue = goal_queue(host, "pack", {"root": {"milestone": "m1"}})
 
-    transition.main(["move", "root", "ready", "--root", str(queue), "--no-sync", "--assignee", "me"])
+    transition.main(
+        ["move", "root", "ready", "--root", str(queue), "--no-sync", "--assignee", "me"]
+    )
 
     assert bound(host) == []
 
@@ -101,12 +115,15 @@ def test_a_claim_on_a_brief_with_no_goal_binds_nothing_and_says_nothing(host, ca
 
 def test_a_failure_finding_the_goal_warns_and_does_not_undo_the_move(host, monkeypatch, capsys):
     queue = goal_queue(host, "pack", {"root": {"milestone": "m1"}})
-    monkeypatch.setattr("session_goal.goal_of", lambda *a, **k: 1 / 0)
+    monkeypatch.setattr(
+        "session_goal.goal_of_brief", lambda *a, **k: (_ for _ in ()).throw(OSError("disk gone"))
+    )
 
     claim(queue, "root")
 
     assert (queue / "in-progress" / "root.md").is_file()
-    assert "goal not bound" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "goal not bound" in err and "OSError" in err
 
 
 MOVES = {

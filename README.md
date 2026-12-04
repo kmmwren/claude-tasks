@@ -424,6 +424,33 @@ Dates are `YYYY-MM-DD` and default to today. The write and its commit happen ins
 queue lock. Exit codes: `0` recorded; `1` an argument or an existing file failed validation, with
 one line on stderr naming it; `2` the queue lock was not acquired in time and nothing was written.
 
+## Session goals
+
+A session works toward one end goal, recorded once as a `[[goals]]` table in the queue's `project.toml`
+(`id`, `title`, `words` for the user's definition of done, `milestones` as a list of `[[milestones]]` ids). A
+brief serves the goal whose milestones include the `milestone:` of its root brief, found by following `parent:`
+(and routed stubs) to the top. Three scripts use it:
+
+- `transition.py move <id> in-progress --assignee <who>` binds the session to the brief's goal
+  (`session_goal.py`); every move re-renders `<goal id>.md` into the checklists folder (`goal_checklist.py`).
+- `resume_prompt.py` opens with the goal, its milestones and checklists, and the bind command.
+- `bound_goals.py` finds the goals the host has already bound to a session when no brief names one.
+
+Binding and bound-goal lookup belong to the host, not the plugin. A host that has none loses only the binding:
+every missing piece warns on stderr and the run carries on.
+
+| Host contract | What the plugin needs |
+| --- | --- |
+| `goals` module (in `$GOAL_HOOKS_LIB`, default `~/.claude/hooks/lib`) | `load(None, warn)` returns the goal rows; `queue_dir(row)` returns the queue folder of a row |
+| `goal_binding` module (same folder) | `is_bound(row, session_id, transcript_path)` says whether a row is bound to the session |
+| Row keys | `slug`, `title`, `definition_of_done`, `milestones` (each `{id, title}`), `queue_dir` |
+| `$GOAL_BINDING_SCRIPT` (default `~/.claude/hooks/lib/goal_binding.py`) | run as `bind <goal id> <session id>` for the session in `$CLAUDE_SESSION_ID` (else `$CLAUDE_CODE_SESSION_ID`); the resume prompt prints `python3 <script> bind <goal id>` only when the file exists |
+| `$CLAUDE_CHECKLISTS_DIR` (default `~/.claude/checklists`) | where `<goal id>.md` is written, and where the resume prompt also reads hand-kept `<goal id>-*.md` |
+| `$GOAL_HOOKS_LIB` | the hooks library folder above; its modules run in a child process so their imports never mix with the plugin's |
+
+Checklist markers: `[x]` done, `[>]` in review (blocked only on pull requests), `[~]` in progress, `[!]` blocked,
+`[ ]` open. Parked briefs are left out. `python3 scripts/goal_checklist.py [--goal ID] [--out DIR]` renders them by hand.
+
 ## Configuration
 
 Everything user-specific is a *value*, not code. `tasks.toml` at the queue root:

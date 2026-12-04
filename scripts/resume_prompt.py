@@ -6,10 +6,8 @@ Reads the session's open ledger items (with the queue brief each handoff recorde
 metadata.brief and the background agents or tasks still running for it in metadata.agents),
 the closed items whose work a handoff moved into a still-open queue brief, and its mission
 from the long-running registry, so the prompt is rebuilt from live state at every handoff
-rather than written by hand. Above the ledger it prints the root goal of that work (its title, the
-user's definition of done, each milestone with its state, the checklist files with their unticked counts, the rule to put every
-open milestone and unticked item on the ledger, and the command that binds the session to it),
-found by walking each brief's `parent:` chain to its root.
+rather than written by hand. Above the ledger it prints the root goal of that work (found through each brief's
+`parent:` chain): its milestones and checklists, the rule to ledger what is open, and the command that binds the session.
 
 Usage:
   python scripts/resume_prompt.py [SESSION_ID]     # defaults to $CLAUDE_CODE_SESSION_ID
@@ -26,9 +24,10 @@ import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
+from _paths import warn
 from bound_goals import bound_goals
-from goal_checklist import State, checklists_dir, milestone_states, refresh
-from session_goal import Goal, bind_command, goal_of
+from goal_checklist import SCOPE_RULE, State, checklists_for, milestone_states, refresh
+from session_goal import Goal, bind_command, goal_of_brief
 from transition import find_brief
 
 OPEN_STATUSES = ("in_progress", "pending")
@@ -327,65 +326,23 @@ def _handoff_section(handed: list[Handoff]) -> str:
     return "\n".join([HANDOFF_INSTRUCTIONS, *(h.line() for h in handed)]) if handed else ""
 
 
-def _goal_of_brief(brief: pathlib.Path) -> Goal | None:
+def _goal_of_stem(brief: pathlib.Path) -> Goal | None:
     try:
-        return goal_of(brief.stem, brief.parent.parent)
-    except Exception as err:  # noqa: BLE001  a goal that cannot be read must not sink the prompt
-        print(f"resume_prompt: no goal for {brief}: {err}", file=sys.stderr)
+        return goal_of_brief(brief.stem, brief.parent.parent)
+    except (OSError, ValueError) as err:  # a goal that cannot be read must not sink the prompt
+        warn(f"no goal for {brief}: {type(err).__name__}: {err}")
         return None
 
 
-def goal_for(items: list[Item], handed: list[Handoff]) -> Goal | None:
+def goal_of_work(items: list[Item], handed: list[Handoff]) -> Goal | None:
     """The goal of the first open item, else handed-off brief, whose root brief serves one."""
     briefs = [*(_absolute_brief(i.brief) for i in items), *(h.brief for h in handed)]
-    return next((g for g in (_goal_of_brief(b) for b in briefs if b) if g), None)
+    return next((g for g in (_goal_of_stem(b) for b in briefs if b) if g), None)
 
 
-CHECKLIST_ITEM = re.compile(r"^\s*- \[(.)\]")
-
-SCOPE_RULE = (
-    "Your scope is the whole goal, not only the items pasted below. Before working anything, create a "
-    "ledger item for each open milestone and for each unticked checklist item (every line not marked "
-    "[x], the indented ones under their parent), with metadata.brief set where a brief is named. Then "
-    "work them."
-)
-
-
-@dataclass(frozen=True)
-class Checklist:
-    """A checklist file of the goal and how many of its items are still unticked."""
-
-    path: pathlib.Path
-    total: int
-    unticked: int
-
-    @classmethod
-    def read(cls, path: pathlib.Path) -> Checklist:
-        marks = [m.group(1) for line in path.read_text(errors="replace").splitlines() if (m := CHECKLIST_ITEM.match(line))]
-        return cls(path, len(marks), sum(1 for mark in marks if mark != "x"))
-
-    def line(self) -> str:
-        return f"- {self.path} ({self.total} items, {self.unticked} unticked)"
-
-
-def _read_checklist(path: pathlib.Path) -> Checklist | None:
-    try:
-        return Checklist.read(path)
-    except OSError as err:
-        print(f"resume_prompt: skipping unreadable {path}: {err}", file=sys.stderr)
-        return None
-
-
-def checklists_for(goal: Goal) -> list[Checklist]:
-    """The goal's rendered `<id>.md` and any hand-kept `<id>-*.md` in the checklists folder."""
-    folder = checklists_dir()
-    paths = [folder / f"{goal.id}.md", *sorted(folder.glob(f"{goal.id}-*.md"))]
-    return [c for c in (_read_checklist(p) for p in paths if p.is_file()) if c]
-
-
-def goals_for(items: list[Item], handed: list[Handoff], session_id: str) -> list[Goal]:
+def goals_of_session(items: list[Item], handed: list[Handoff], session_id: str) -> list[Goal]:
     """The goal a brief of the work walks to; else every goal the host binds to the session."""
-    goal = goal_for(items, handed)
+    goal = goal_of_work(items, handed)
     if goal:
         return [goal]
     transcript = next(iter(sorted(projects_root().glob(f"*/{session_id}.jsonl"))), None)
@@ -400,9 +357,19 @@ def goal_section(goal: Goal) -> str:
     scope = [SCOPE_RULE] if open_ids or any(c.unticked for c in lists) else []
     open_line = [f"Open milestones: {', '.join(open_ids)}"] if open_ids else []
     files = ["Checklists:", *(c.line() for c in lists)] if lists else []
+    command = bind_command(goal.id)
+    bind = [f"bind: {command}"] if command else []
     return "\n".join(
-        [f"Goal: {goal.title}", *words, "Milestones:", *(m.line for m in states), *open_line, *files, *scope]
-        + [f"bind: {bind_command(goal.id)}"]
+        [
+            f"Goal: {goal.title}",
+            *words,
+            "Milestones:",
+            *(m.line for m in states),
+            *open_line,
+            *files,
+            *scope,
+            *bind,
+        ]
     )
 
 
@@ -431,9 +398,9 @@ def main(argv: list[str] | None = None) -> int:
     mission = Mission.lookup(args.session_id, registry_path(), jobs_root())
     root = ledger_root()
     items, handed = open_items(args.session_id, root), handoffs(args.session_id, root)
-    goals = goals_for(items, handed, args.session_id)
-    for goal in goals:
-        refresh(goal.queue)
+    goals = goals_of_session(items, handed, args.session_id)
+    for queue in dict.fromkeys(g.queue for g in goals):
+        refresh(queue)
     print(render(args.session_id, mission, items, handed, goals), end="")
     return 0
 

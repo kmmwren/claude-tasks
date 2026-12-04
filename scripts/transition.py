@@ -807,12 +807,12 @@ def main(argv: list[str] | None = None) -> None:
     if a.status == "in-progress":
         note_choice(root, "pick", a.brief_id)
     print(f"{a.brief_id} → {a.status}: {new_path}")
-    _after_move(a.brief_id, a.status, bool(a.assignee), root)
+    keep_goal_in_view(a.brief_id, a.status, bool(a.assignee), root)
     if a.status == "done":
         print(_next_line(root))
 
 
-def _after_move(brief_id: str, new_status: str, claimed: bool, root: pathlib.Path) -> None:
+def keep_goal_in_view(brief_id: str, new_status: str, claimed: bool, root: pathlib.Path) -> None:
     """Keep the goal in view: a claim binds the session to its goal, every move re-renders the checklists.
 
     Both only warn on a fault; the brief has already moved.

@@ -22,18 +22,16 @@ import os
 import pathlib
 import subprocess
 import sys
-import tomllib
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 
-from _paths import known_roots, resolve_root, warn
+from _paths import Warn, known_roots, resolve_root, text_of, warn
 from deps import Brief, QueueRef, fm, load_queue, queue_name, resolve_queue
+from facts import read_project_table
+from readiness import raw_title
 
-PROJECT_FILE = "project.toml"
 SESSION_ENV = ("CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID")
 BINDING_ENV = "GOAL_BINDING_SCRIPT"
 BIND_TIMEOUT_S = 10
-
-Warn = Callable[[str], None]
 
 
 def binding_script() -> pathlib.Path:
@@ -41,23 +39,28 @@ def binding_script() -> pathlib.Path:
     return pathlib.Path(configured or "~/.claude/hooks/lib/goal_binding.py").expanduser()
 
 
-def bind_command(goal_id: str) -> str:
-    """The command a session runs to bind itself; the resume prompt prints it for the successor."""
-    return f"python3 {binding_script()} bind {goal_id}"
+def bind_command(goal_id: str, warn_with: Warn = warn) -> str | None:
+    """The command a session runs to bind itself, for the resume prompt to print; None, with a warning, when the script is absent."""
+    script = binding_script()
+    if not script.is_file():
+        warn_with(f"no bind command for goal {goal_id}: {script} is not a file")
+        return None
+    return f"python3 {script} bind {goal_id}"
 
 
-def _table(queue: pathlib.Path) -> dict[str, object]:
-    path = queue / PROJECT_FILE
-    try:
-        return tomllib.loads(path.read_text()) if path.is_file() else {}
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as err:
-        warn(f"cannot read {path}: {err}; no goals read from it")
-        return {}
-
-
-def _text(row: object, key: str) -> str:
-    value = row.get(key) if isinstance(row, dict) else None
-    return value.strip() if isinstance(value, str) else ""
+def listed_titles(table: Mapping[str, object]) -> dict[str, str]:
+    """Milestone id -> its text in the table's `[[milestones]]`; a milestone with none is left out."""
+    rows = table.get("milestones")
+    listed = (
+        {
+            text_of(r, "id"): text_of(r, "title") or text_of(r, "plain")
+            for r in rows
+            if isinstance(r, dict)
+        }
+        if isinstance(rows, list)
+        else {}
+    )
+    return {m: title for m, title in listed.items() if m and title}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -73,15 +76,22 @@ class Goal:
 
     @classmethod
     def read_all(cls, queue: pathlib.Path) -> list[Goal]:
-        rows = _table(queue).get("goals")
-        found = [r for r in rows if isinstance(r, dict) and _text(r, "id")] if isinstance(rows, list) else []
+        table = read_project_table(queue)
+        rows = table.get("goals")
+        found = (
+            [r for r in rows if isinstance(r, dict) and text_of(r, "id")]
+            if isinstance(rows, list)
+            else []
+        )
+        titles = listed_titles(table)
         return [
             cls(
-                _text(r, "id"),
-                _text(r, "title") or _text(r, "id"),
-                _text(r, "words"),
+                text_of(r, "id"),
+                text_of(r, "title") or text_of(r, "id"),
+                text_of(r, "words"),
                 tuple(str(m) for m in r.get("milestones") or []),
                 queue,
+                titles,
             )
             for r in found
         ]
@@ -90,15 +100,12 @@ class Goal:
         return bool(milestone) and milestone in self.milestones
 
     def milestone_titles(self) -> dict[str, str]:
-        """Milestone id -> its text in the queue's `[[milestones]]`, the id itself when it has none."""
-        rows = _table(self.queue).get("milestones")
-        listed = {_text(r, "id"): _text(r, "title") or _text(r, "plain") for r in rows or [] if isinstance(r, dict)}
-        return {m: listed.get(m) or self.titles.get(m) or m for m in self.milestones}
+        """Milestone id -> its text, the id itself when it has none."""
+        return {m: self.titles.get(m) or m for m in self.milestones}
 
 
 def _slug(queue: pathlib.Path) -> str:
-    project = _table(queue).get("project")
-    return _text(project, "slug")
+    return text_of(read_project_table(queue).get("project"), "slug")
 
 
 def _destination(name: str, roots: Sequence[pathlib.Path]) -> pathlib.Path | None:
@@ -108,7 +115,8 @@ def _destination(name: str, roots: Sequence[pathlib.Path]) -> pathlib.Path | Non
 
 
 def title_of(brief: Brief) -> str:
-    return brief.fields.get("title", "").strip("\"'") or brief.id
+    """The brief's title as written, `#` included; fm() would cut `Review PR #42 now` at the `#`."""
+    return raw_title(brief.body).strip("\"'") or brief.id
 
 
 @dataclasses.dataclass(frozen=True)
@@ -123,14 +131,29 @@ class Located:
         return title_of(self.brief)
 
 
-def _find(brief_id: str, queue: pathlib.Path) -> Located | None:
-    brief = next((b for b in load_queue(queue) if b.id == brief_id), None)
-    return Located(brief, queue) if brief else None
+class QueueIndex:
+    """The briefs of each queue by id, each queue read once however many hops of a walk land in it."""
+
+    def __init__(self) -> None:
+        self._by_queue: dict[pathlib.Path, dict[str, Brief]] = {}
+
+    def find(self, brief_id: str, queue: pathlib.Path) -> Located | None:
+        key = queue.resolve()
+        if key not in self._by_queue:
+            self._by_queue[key] = {b.id: b for b in reversed(load_queue(queue))}
+        brief = self._by_queue[key].get(brief_id)
+        return Located(brief, queue) if brief else None
 
 
-def locate(brief_id: str, queue: pathlib.Path, roots: Sequence[pathlib.Path]) -> Located | None:
+def locate(
+    brief_id: str,
+    queue: pathlib.Path,
+    roots: Sequence[pathlib.Path],
+    index: QueueIndex | None = None,
+) -> Located | None:
     """The brief in `queue`, else where its routed stub there says it went."""
-    found = _find(brief_id, queue)
+    index = index or QueueIndex()
+    found = index.find(brief_id, queue)
     if found:
         return found
     stub = queue / "routed" / f"{brief_id}.md"
@@ -139,10 +162,12 @@ def locate(brief_id: str, queue: pathlib.Path, roots: Sequence[pathlib.Path]) ->
     except (OSError, UnicodeDecodeError):
         return None
     target = _destination(name, roots) if name else None
-    return _find(brief_id, target) if target and target != queue else None
+    return index.find(brief_id, target) if target and target != queue else None
 
 
-def _parent_step(parent: str, queue: pathlib.Path, roots: Sequence[pathlib.Path]) -> tuple[pathlib.Path, str] | None:
+def _parent_step(
+    parent: str, queue: pathlib.Path, roots: Sequence[pathlib.Path]
+) -> tuple[pathlib.Path, str] | None:
     """Where a `parent:` leads: the same queue for a plain id, the known queue a `<queue>:<id>` names, None at the top."""
     ref = QueueRef.parse(parent) if parent else None
     if ref is None:
@@ -151,14 +176,17 @@ def _parent_step(parent: str, queue: pathlib.Path, roots: Sequence[pathlib.Path]
     return (target, ref.id) if target else None
 
 
-def root_of(brief_id: str, queue: pathlib.Path, roots: Sequence[pathlib.Path] = ()) -> Located | None:
+def root_of(
+    brief_id: str, queue: pathlib.Path, roots: Sequence[pathlib.Path] = ()
+) -> Located | None:
     """The brief at the top of `brief_id`'s `parent:` chain, None when the brief is not found."""
+    index = QueueIndex()
     seen: set[tuple[pathlib.Path, str]] = set()
     top: Located | None = None
     current = brief_id
     while (queue.resolve(), current) not in seen:
         seen.add((queue.resolve(), current))
-        found = locate(current, queue, roots)
+        found = locate(current, queue, roots, index)
         if found is None:
             return top
         top, queue = found, found.queue
@@ -169,7 +197,9 @@ def root_of(brief_id: str, queue: pathlib.Path, roots: Sequence[pathlib.Path] = 
     return top
 
 
-def goal_of(brief_id: str, queue: pathlib.Path, roots: Sequence[pathlib.Path] | None = None) -> Goal | None:
+def goal_of_brief(
+    brief_id: str, queue: pathlib.Path, roots: Sequence[pathlib.Path] | None = None
+) -> Goal | None:
     """The goal whose milestones include the root brief's `milestone:`, in the root's own queue."""
     top = root_of(brief_id, queue, known_roots(queue) if roots is None else roots)
     milestone = top.brief.milestone if top else ""
@@ -199,16 +229,18 @@ def bind(goal: Goal, warn_with: Warn = warn) -> bool:
         warn_with(f"goal {goal.id} not bound: {script} did not run: {err}")
         return False
     if done.returncode:
-        warn_with(f"goal {goal.id} not bound: {script} exited {done.returncode}: {done.stderr.strip()[:200]}")
+        warn_with(
+            f"goal {goal.id} not bound: {script} exited {done.returncode}: {done.stderr.strip()[:200]}"
+        )
     return not done.returncode
 
 
 def bind_claim(brief_id: str, queue: pathlib.Path, warn_with: Warn = warn) -> Goal | None:
     """Bind the session to the goal a just-claimed brief serves; None (and a warning on a fault) when it has none."""
     try:
-        goal = goal_of(brief_id, queue)
-    except Exception as err:  # noqa: BLE001  a claim must never fail on the goal lookup
-        warn_with(f"goal not bound for {brief_id}: {err}")
+        goal = goal_of_brief(brief_id, queue)
+    except (OSError, ValueError) as err:  # a claim must never fail on the goal lookup
+        warn_with(f"goal not bound for {brief_id}: {type(err).__name__}: {err}")
         return None
     if goal is not None:
         bind(goal, warn_with)
@@ -221,7 +253,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--root", default=None)
     args = ap.parse_args(argv)
     queue = pathlib.Path(args.root).expanduser() if args.root else resolve_root()
-    goal = goal_of(args.brief_id, queue)
+    goal = goal_of_brief(args.brief_id, queue)
     if goal:
         print(goal.id)
     return 0

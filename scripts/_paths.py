@@ -27,7 +27,7 @@ import pathlib
 import re
 import sys
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 
 TASK_DIRS = ("inbox", "ready", "in-progress", "blocked", "done", "parked")
 ENV_VAR = "CLAUDE_TASKS_DIR"
@@ -66,9 +66,18 @@ def known_roots(current: pathlib.Path) -> list[pathlib.Path]:
     return list(roots.values())
 
 
+Warn = Callable[[str], None]
+
+
 def warn(message: str, prefix: str = "warning") -> None:
     """One line on stderr saying something was ignored; the run carries on."""
     print(f"{prefix}: {message}", file=sys.stderr)
+
+
+def text_of(row: object, key: str) -> str:
+    """The stripped string at `key` of a table row; empty when the row is no table or the value no string."""
+    value = row.get(key) if isinstance(row, Mapping) else None
+    return value.strip() if isinstance(value, str) else ""
 
 
 def is_brief(path: str | os.PathLike[str]) -> bool:

@@ -19,20 +19,28 @@ import dataclasses
 import enum
 import os
 import pathlib
+import re
 import sys
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Iterable, Sequence
 
 from _concurrency import atomic_write
-from _paths import resolve_root, warn
+from _paths import Warn, resolve_root, warn
 from deps import Brief, load_queue
+from milestones import members
 from pr_wait import is_pr_wait
 from session_goal import Goal, title_of
 
 CHECKLISTS_ENV = "CLAUDE_CHECKLISTS_DIR"
 DEFAULT_DIR = "~/.claude/checklists"
 INDENT = "  "
+CHECKLIST_ITEM = re.compile(r"^\s*- \[(.)\]")
 
-Warn = Callable[[str], None]
+SCOPE_RULE = (
+    "Your scope is the whole goal, not only the items pasted below. Before working anything, create a "
+    "ledger item for each open milestone and for each unticked checklist item (every line not marked "
+    "[x], the indented ones under their parent), with metadata.brief set where a brief is named. Then "
+    "work them."
+)
 
 
 class State(enum.Enum):
@@ -86,7 +94,9 @@ class Placement:
         return ""
 
     def members(self, milestone: str) -> list[Brief]:
-        return sorted((b for b in self.briefs.values() if self.milestone_of(b) == milestone), key=lambda b: b.id)
+        return sorted(
+            members(self.briefs.values(), milestone, self.milestone_of), key=lambda b: b.id
+        )
 
     def children(self, brief: Brief, members: Sequence[Brief]) -> list[Brief]:
         return [m for m in members if self.parent_of(m) is brief]
@@ -95,7 +105,9 @@ class Placement:
         return [m for m in members if self.parent_of(m) not in members]
 
 
-def _lines(brief: Brief, placement: Placement, members: Sequence[Brief], depth: int, seen: set[str]) -> list[str]:
+def _lines(
+    brief: Brief, placement: Placement, members: Sequence[Brief], depth: int, seen: set[str]
+) -> list[str]:
     seen.add(brief.id)
     own = [f"{INDENT * depth}- {State.of(brief).box} {title_of(brief)}"]
     kids = [k for k in placement.children(brief, members) if k.id not in seen]
@@ -129,8 +141,12 @@ def milestone_states(goal: Goal, briefs: Sequence[Brief] | None = None) -> list[
 def _milestone_lines(milestone: MilestoneState, placement: Placement) -> list[str]:
     members = placement.members(milestone.id)
     seen: set[str] = set()
-    body = [line for b in placement.tops(members) for line in _lines(b, placement, members, 1, seen)]
-    body += [line for b in members if b.id not in seen for line in _lines(b, placement, members, 1, seen)]
+    body = [
+        line for b in placement.tops(members) for line in _lines(b, placement, members, 1, seen)
+    ]
+    body += [
+        line for b in members if b.id not in seen for line in _lines(b, placement, members, 1, seen)
+    ]
     return [milestone.line, *body]
 
 
@@ -151,7 +167,10 @@ def checklists_dir() -> pathlib.Path:
 def write_all(
     queue: pathlib.Path, out: pathlib.Path | None = None, only: str | None = None
 ) -> list[pathlib.Path]:
-    """Write `<goal id>.md` for each goal of the queue (just `only`, when named); the paths written."""
+    """Write `<goal id>.md` for each goal of the queue (just `only`, when named); the paths written.
+
+    The project table is parsed once, by Goal.read_all, and the briefs are loaded once for every goal.
+    """
     goals = [g for g in Goal.read_all(queue) if only in (None, g.id)]
     if not goals:
         return []
@@ -171,8 +190,44 @@ def refresh(queue: pathlib.Path, warn_with: Warn = warn, out: pathlib.Path | Non
     """Re-render the queue's checklists after a move; a failure is a warning, never an error."""
     try:
         write_all(queue, out)
-    except Exception as err:  # noqa: BLE001  a checklist must never block a transition
-        warn_with(f"checklist not refreshed for {queue}: {err}")
+    except (OSError, ValueError) as err:  # a checklist must never block a transition
+        warn_with(f"checklist not refreshed for {queue}: {type(err).__name__}: {err}")
+
+
+@dataclasses.dataclass(frozen=True)
+class Checklist:
+    """A checklist file of the goal and how many of its items are still unticked."""
+
+    path: pathlib.Path
+    total: int
+    unticked: int
+
+    @classmethod
+    def read(cls, path: pathlib.Path) -> Checklist:
+        marks = [
+            m.group(1)
+            for line in path.read_text(errors="replace").splitlines()
+            if (m := CHECKLIST_ITEM.match(line))
+        ]
+        return cls(path, len(marks), sum(1 for mark in marks if mark != "x"))
+
+    def line(self) -> str:
+        return f"- {self.path} ({self.total} items, {self.unticked} unticked)"
+
+
+def _read_checklist(path: pathlib.Path) -> Checklist | None:
+    try:
+        return Checklist.read(path)
+    except OSError as err:
+        warn(f"skipping unreadable checklist {path}: {type(err).__name__}: {err}")
+        return None
+
+
+def checklists_for(goal: Goal) -> list[Checklist]:
+    """The goal's rendered `<id>.md` and any hand-kept `<id>-*.md` in the checklists folder."""
+    folder = checklists_dir()
+    paths = [folder / f"{goal.id}.md", *sorted(folder.glob(f"{goal.id}-*.md"))]
+    return [c for c in (_read_checklist(p) for p in paths if p.is_file()) if c]
 
 
 def main(argv: list[str] | None = None) -> int:

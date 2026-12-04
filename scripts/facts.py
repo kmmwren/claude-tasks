@@ -114,6 +114,11 @@ def _read(path: pathlib.Path) -> dict[str, Any] | None:
         return None
 
 
+def read_project_table(queue: pathlib.Path) -> dict[str, Any]:
+    """The queue's `project.toml` as a table; empty when it is absent, and, with a warning, when unreadable."""
+    return _read(queue / PROJECT_FILE) or {}
+
+
 def _history_files(queue: pathlib.Path, folder: pathlib.PurePosixPath) -> list[pathlib.Path]:
     return sorted((queue / folder).glob("*.toml"), key=lambda p: p.name)
 
@@ -159,7 +164,7 @@ class HealthRow:
 def load_health(queue: pathlib.Path) -> list[HealthRow]:
     """Every health row, oldest first; `project.toml`'s `[health]` counts as the oldest."""
     rows: list[HealthRow] = []
-    project = _read(queue / PROJECT_FILE) or {}
+    project = read_project_table(queue)
     if "health" in project:
         rows += _parsed_health(queue / PROJECT_FILE, project["health"], PROJECT_FILE, False)
     for path in _history_files(queue, HEALTH_DIR):
@@ -264,7 +269,7 @@ def load_due_rows(queue: pathlib.Path) -> dict[str, list[DueRow]]:
 
 def baseline_dates(queue: pathlib.Path) -> dict[str, dt.date | None]:
     """Each `[[milestones]]` id in `project.toml` with the baseline `due` it promised, None if none."""
-    project = _read(queue / PROJECT_FILE) or {}
+    project = read_project_table(queue)
     raw = project.get("milestones", [])
     listed = [m for m in raw if isinstance(m, Mapping)] if isinstance(raw, list) else []
     return {m["id"]: parse_date(m.get("due")) for m in listed if isinstance(m.get("id"), str)}
@@ -699,7 +704,7 @@ def _links(path: pathlib.Path, raw: Any) -> tuple[tuple[str, str], ...]:
 def load_project_meta(queue: pathlib.Path) -> ProjectMeta:
     """`initiative`, `[links]` and `[[releases]]` from `project.toml`, whatever is usable."""
     path = queue / PROJECT_FILE
-    table = _read(path) or {}
+    table = read_project_table(queue)
     return ProjectMeta(
         _optional_text(table, "initiative"),
         _links(path, table["links"]) if "links" in table else (),

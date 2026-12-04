@@ -15,7 +15,12 @@ def render(queue, goal_id="alpha"):
 def test_the_heading_is_the_goal_title_and_each_milestone_is_a_line(tmp_path):
     queue = goal_queue(tmp_path, "pack")
 
-    assert render(queue) == ["# Alpha goal", "", "- [ ] m1 First milestone", "- [ ] m2 Second milestone"]
+    assert render(queue) == [
+        "# Alpha goal",
+        "",
+        "- [ ] m1 First milestone",
+        "- [ ] m2 Second milestone",
+    ]
 
 
 def test_a_brief_shows_under_its_milestone_with_a_marker_for_its_state(tmp_path):
@@ -52,7 +57,13 @@ def test_a_blocker_that_is_not_a_pull_request_keeps_the_brief_blocked(tmp_path):
     queue = goal_queue(
         tmp_path,
         "pack",
-        {"a": {"milestone": "m1", "status": "blocked", "blocked_by": "[pr:org/repo#12, external:legal]"}},
+        {
+            "a": {
+                "milestone": "m1",
+                "status": "blocked",
+                "blocked_by": "[pr:org/repo#12, external:legal]",
+            }
+        },
     )
 
     assert "  - [!] Title of a" in render(queue)
@@ -93,12 +104,18 @@ def test_a_child_with_another_milestone_shows_under_that_milestone_not_its_paren
 
     lines = render(queue)
 
-    assert lines.index("  - [ ] Title of top") < lines.index("- [ ] m2 Second milestone") < lines.index("  - [ ] Title of kid")
+    assert (
+        lines.index("  - [ ] Title of top")
+        < lines.index("- [ ] m2 Second milestone")
+        < lines.index("  - [ ] Title of kid")
+    )
 
 
 def test_a_milestone_is_done_when_every_brief_is(tmp_path):
     queue = goal_queue(
-        tmp_path, "pack", {"a": {"milestone": "m1", "status": "done"}, "b": {"milestone": "m1", "status": "done"}}
+        tmp_path,
+        "pack",
+        {"a": {"milestone": "m1", "status": "done"}, "b": {"milestone": "m1", "status": "done"}},
     )
 
     assert "- [x] m1 First milestone" in render(queue)
@@ -183,5 +200,8 @@ def test_the_cli_renders_one_named_goal(tmp_path, capsys):
 def test_the_cli_fails_on_an_unknown_goal(tmp_path, capsys):
     queue = goal_queue(tmp_path, "pack")
 
-    assert goal_checklist.main(["--root", str(queue), "--goal", "nope", "--out", str(tmp_path / "o")]) == 1
+    assert (
+        goal_checklist.main(["--root", str(queue), "--goal", "nope", "--out", str(tmp_path / "o")])
+        == 1
+    )
     assert "nope" in capsys.readouterr().err

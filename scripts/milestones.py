@@ -29,9 +29,10 @@ import tomllib
 from collections.abc import Callable, Iterable
 from typing import Any, TypeVar
 
-from _paths import require_queue, resolve_root, warn
+from _paths import require_queue, resolve_root
 from config import load_config
 from deps import Brief, load_queue
+from facts import read_project_table
 
 
 class MilestonesError(Exception):
@@ -105,12 +106,7 @@ def project_order(root: pathlib.Path) -> dict[str, int]:
 
     An unreadable project.toml warns and counts as declaring none, so ranking never stops on it.
     """
-    path = root / "project.toml"
-    try:
-        rows = tomllib.loads(path.read_text()).get("milestones", []) if path.is_file() else []
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
-        warn(f"cannot read {path}: {e}; ranking ignores milestone order")
-        return {}
+    rows = read_project_table(root).get("milestones", [])
     if not isinstance(rows, list):
         return {}
     ids = [r["id"].strip() for r in rows if isinstance(r, dict) and isinstance(r.get("id"), str)]

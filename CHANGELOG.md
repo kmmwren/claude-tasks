@@ -8,6 +8,12 @@
   branch neither blocks the push nor moves.
 
 ### Added
+- **A session's end goal is read from `project.toml`.** `[[goals]]` tables name the milestones a goal covers; a claim
+  via `transition.py move <id> in-progress --assignee` binds the session to the goal of the brief's root, every move
+  re-renders `<goal id>.md` under `$CLAUDE_CHECKLISTS_DIR`, and `resume_prompt.py` opens with the goal, its milestones,
+  checklists and bind command (or the goals the host already bound to the session). The host contract (`goals.load`,
+  `goals.queue_dir`, `goal_binding.is_bound`, `$GOAL_HOOKS_LIB`, `$GOAL_BINDING_SCRIPT`) is in the README under
+  "Session goals"; a missing or failing host piece warns and never blocks a move or the prompt.
 - **A git pre-commit hook runs the done backstop on a hand `git commit`.** `githooks/pre-commit` execs
   `scripts/pre_commit.py`, which applies `done_guard`'s own rules to the briefs staged as added or renamed into
   done/ or parked/ and refuses the commit with the backstop's message. `git_sync` points a queue repo's
