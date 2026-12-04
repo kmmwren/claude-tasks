@@ -23,6 +23,8 @@ import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
 
+from transition import find_brief
+
 OPEN_STATUSES = ("in_progress", "pending")
 
 INSTRUCTIONS = (
@@ -162,14 +164,30 @@ class Item:
         return [self.line(), *(a.line() for a in self.agents)]
 
 
-def _is_done(path: pathlib.Path) -> bool:
-    """In done/ already, or an absolute brief that has since moved there."""
-    moved = (
-        path.is_absolute()
-        and not path.exists()
-        and (path.parent.parent / "done" / path.name).exists()
-    )
-    return "done" in path.parts or moved
+def _absolute_brief(value: str | None) -> pathlib.Path | None:
+    """The value as an absolute `.md` path (a leading ~ expanded), or None for an id or a relative path."""
+    path = pathlib.Path(value).expanduser() if value else None
+    return path if path and path.suffix == ".md" and path.is_absolute() else None
+
+
+@dataclass(frozen=True)
+class BriefRef:
+    """The brief a closed item named, by id, and the queue it was filed in."""
+
+    id: str
+    queue: pathlib.Path
+
+    @classmethod
+    def of(cls, item: Item) -> BriefRef | None:
+        """handed_to is a brief path or a bare id; an id is looked up in the queue of the item's own brief."""
+        target, filed = _absolute_brief(item.handed_to), _absolute_brief(item.brief)
+        if target:
+            return cls(target.stem, target.parent.parent)
+        return cls(item.handed_to or filed.stem, filed.parent.parent) if filed else None
+
+    def locate(self) -> pathlib.Path | None:
+        """Where the brief sits now: its recorded folder goes stale as it moves through the queue."""
+        return find_brief(self.id, self.queue)
 
 
 @dataclass(frozen=True)
@@ -181,11 +199,9 @@ class Handoff:
 
     @classmethod
     def from_item(cls, item: Item) -> Handoff | None:
-        target = item.handed_to or item.brief
-        if item.status != "completed" or not target or not target.endswith(".md"):
-            return None
-        path = pathlib.Path(target)
-        return None if _is_done(path) else cls(path, item.subject)
+        ref = BriefRef.of(item) if item.status == "completed" else None
+        found = ref.locate() if ref else None
+        return cls(found, item.subject) if found and found.parent.name != "done" else None
 
     def line(self) -> str:
         return (

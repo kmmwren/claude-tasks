@@ -184,6 +184,52 @@ def test_an_item_closed_into_an_open_brief_prints_its_action_task_command(
     assert "seed the next one" not in prompt
 
 
+def _file(queue: pathlib.Path, folder: str, brief_id: str) -> None:
+    (queue / folder).mkdir(parents=True, exist_ok=True)
+    (queue / folder / f"{brief_id}.md").write_text("x")
+
+
+def test_a_stale_brief_path_is_re_resolved_and_a_brief_now_in_done_is_skipped(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    queue = tmp_path / "q"
+    _file(queue, "done", "shipped")
+    _file(queue, "in-progress", "started")
+    rows = ledger(
+        tmp_path / "tasks",
+        item("1", "completed", brief="~/q/ready/shipped.md"),
+        item("2", "completed", brief="~/q/ready/started.md"),
+        item("3", "completed", brief="~/q/ready/deleted.md"),
+    )
+    handed = resume_prompt.handoffs(SID, rows, tmp_path / "projects")
+    assert [h.brief for h in handed] == [queue / "in-progress" / "started.md"]
+
+
+def test_an_item_handed_to_a_brief_id_is_listed_with_that_brief_unless_it_is_done(
+    tmp_path: pathlib.Path,
+) -> None:
+    queue = tmp_path / "q"
+    _file(queue, "blocked", "waits")
+    _file(queue, "ready", "queued")
+    _file(queue, "done", "finished")
+    stale = str(queue / "ready" / "origin.md")
+    rows = ledger(
+        tmp_path / "tasks",
+        item("1", "completed", brief=stale, handed_to="waits"),
+        item("2", "completed", brief=stale, handed_to="queued"),
+        item("3", "completed", brief=stale, handed_to="finished"),
+        item("4", "completed", brief=stale, handed_to="session 555da8a5 (ledger #33)"),
+        item("5", "completed", handed_to="queued"),
+    )
+    handed = resume_prompt.handoffs(SID, rows, tmp_path / "projects")
+    assert [h.brief for h in handed] == [
+        queue / "blocked" / "waits.md",
+        queue / "ready" / "queued.md",
+    ]
+    assert handed[0].line().startswith("- /claude-tasks:action-task waits  (task 1; brief ")
+
+
 def test_open_items_print_before_handoffs(rows: pathlib.Path) -> None:
     handed = [resume_prompt.Handoff(pathlib.Path("ready/x.md"), "task x")]
     prompt = resume_prompt.render(SID, None, resume_prompt.open_items(SID, rows), handed)
