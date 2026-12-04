@@ -429,7 +429,6 @@ def _integrate_remote(root: pathlib.Path, deadline: Deadline) -> bool:
     return True
 
 
-SETTLE_MAX = 10.0  # longest a pusher waits for in-flight writers before pushing anyway
 PUSH_WAIT = 90.0  # longest a synchronous push waits for a running pusher
 
 
@@ -446,6 +445,7 @@ def _sweep_time_scale(raw: str | None) -> float:
 
 
 _TIME_SCALE = _sweep_time_scale(os.environ.get("CLAUDE_TASKS_SWEEP_TIME_SCALE"))
+SETTLE_MAX = 10.0 * _TIME_SCALE  # a pusher's longest wait for in-flight writers
 SWEEP_BUDGET = 110.0 * _TIME_SCALE  # a sweep's whole run, under dispatch's 120 s flush timeout
 PUSH_RESERVE = (
     40.0 * _TIME_SCALE
