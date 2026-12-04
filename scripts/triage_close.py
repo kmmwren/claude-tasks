@@ -28,6 +28,7 @@ from supersession import UncarriedCriteriaError
 from transition import CLOSED_EVIDENCE, CLOSED_REASON, _append_log, find_brief, move_brief
 from triage_brief import InboxBrief
 from triage_evidence import PrStates, closing_evidence
+from triage_questions import BLOCKERS
 
 MOVE_LOG = "closed.jsonl"
 STALE_DAYS = 21
@@ -176,10 +177,10 @@ class MoveLog:
 
     def last(self, brief_id: str) -> MoveRecord | None:
         """The newest row for `brief_id`, or None when triage never logged a move of it."""
-        found = [r for r in self._records() if r.brief_id == brief_id]
+        found = [r for r in self.records() if r.brief_id == brief_id]
         return found[-1] if found else None
 
-    def _records(self) -> Iterator[MoveRecord]:
+    def records(self) -> Iterator[MoveRecord]:
         """Every readable row; a torn or hand-edited one is skipped with a warning, never fatal."""
         if not self.path.exists():
             return
@@ -454,16 +455,18 @@ def _closure(brief_id: str, root: pathlib.Path) -> MoveRecord:
     return row
 
 
-def reopen(brief_id: str, root: pathlib.Path, today: str) -> str:
+def reopen(brief_id: str, root: pathlib.Path, today: str, waiting_on: str = "") -> str:
     """Put a brief triage closed back where it came from; returns that folder.
 
     Its closing fields are cleared and `reopened: <date>` is set, so triage never closes it again.
+    With `waiting_on`, the brief instead waits on that question and stays closable by her answer.
     """
     row = _closure(brief_id, root)
     path = find_brief(brief_id, root)
     if path is None or path.parent.name != row.target:
         raise ValueError(f"{brief_id!r} is no longer in {row.target}/; move it by hand")
-    cleared = {**dict.fromkeys(CLOSING_FIELDS, ""), REOPENED_FIELD: today}
+    mark = {BLOCKERS: f"[{waiting_on}]"} if waiting_on else {REOPENED_FIELD: today}
+    cleared = {**dict.fromkeys(CLOSING_FIELDS, ""), **mark}
     log = f"reopened by its owner; triage had closed it ({row.reason})"
     move_brief(brief_id, row.source, root, log=log, today=today, fields=cleared)
     MoveLog(root).append_reopen(brief_id, row.target, row.source)

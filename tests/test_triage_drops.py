@@ -11,7 +11,7 @@ from class_log import BriefClass, Verdict
 from git_sync import SyncResult
 from triage_brief import NOTES, InboxBrief
 from triage_close import Reason
-from triage_drops import DropAsk, drop_move, drops_plan, plan_drops
+from triage_drops import HER_CALL_TAG, DropAsk, drop_move, drops_plan, plan_drops
 from triage_questions import Asked
 
 from tests.queue_helpers import inbox_text, make_inbox
@@ -99,6 +99,7 @@ def test_a_drop_is_posted_to_the_store_and_its_brief_waits_on_the_question(tmp_p
     assert brief_id == "junk"
     assert question.splitlines() == [
         "Drop inbox brief `junk` (Title of junk)?",
+        "[her-call: domain]",
         f"Recommendation: drop, {REASON}",
     ]
     text = (root / "inbox" / "junk.md").read_text()
@@ -288,8 +289,9 @@ def test_a_missing_reason_is_said_so(tmp_path):
         ("keep", "answered", False),
         ("don't drop", "answered", False),
         ("dropping", "answered", False),
-        ("drop", "decided", True),
-        ("(a) drop it as stale", "decided", True),
+        ("drop", "decided", False),
+        ("(a) drop it as stale", "decided", False),
+        ("(a) drop it as stale", "answered", True),
         ("B: drop", "answered", True),
         ("a drop in coverage", "answered", False),
         ("drop", "expired", False),
@@ -297,7 +299,7 @@ def test_a_missing_reason_is_said_so(tmp_path):
         ("drop", "", False),
     ],
 )
-def test_only_her_answer_or_a_decided_drop_counts(tmp_path, answer, outcome, drops):
+def test_only_her_answer_of_drop_counts(tmp_path, answer, outcome, drops):
     Store(tmp_path).file("q-x", "done", outcome, answer)
     assert Asked.read(tmp_path, "q-x").drops is drops
 
@@ -329,16 +331,26 @@ def test_a_search_question_answered_decided_drop_closes_the_brief(tmp_path):
     assert not (root / "inbox" / "junk.md").exists() and report.closed == {"wont-do": 1}
 
 
-def test_a_decided_drop_closes_the_brief_from_its_folded_note_and_says_who_decided(tmp_path):
+def test_a_drop_question_is_posted_as_her_call_so_the_store_never_decides_it():
+    ask = DropAsk("junk", "Title of junk", REASON)
+    assert HER_CALL_TAG in ask.question.splitlines()
+    assert HER_CALL_TAG == "[her-call: domain]"
+
+
+def test_a_decided_drop_closes_nothing_even_when_noted_in_the_brief(tmp_path):
     Store(tmp_path).file("q-00000000000a", "done", "decided", "(a) drop")
-    brief = _brief(
-        tmp_path, f"\n## {NOTES}\n\n- Decided on its default {TODAY} (q-00000000000a): (a) drop\n"
-    )
-    move = drop_move(brief, tmp_path)
-    assert (
-        move is not None
-        and move.detail == "q-00000000000a: Claude decided drop, in her veto digest"
-    )
+    note = f"- Decided on its default {TODAY} (q-00000000000a): (a) drop"
+    brief = _brief(tmp_path, f"\n## {NOTES}\n\n{note}\n", extra="blockers: [q-00000000000a]\n")
+    assert drop_move(brief, tmp_path) is None
+
+
+def test_a_decided_drop_leaves_the_brief_in_the_inbox_and_asks_her_again(tmp_path):
+    root, store = _asked_and_answered(tmp_path, "drop, " + REASON, outcome="decided")
+    report = triage.run(_opts(root, store, today=LATER))
+    text = (root / "inbox" / "junk.md").read_text()
+    assert not (root / "done" / "junk.md").exists() and report.closed == {}
+    assert f"- Decided on its default {LATER} (q-000000000001)" in text
+    assert len(store.asked) == 2 and "blockers: [q-000000000002]" in text
 
 
 def test_an_expired_drop_noted_in_the_brief_closes_nothing(tmp_path):

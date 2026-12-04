@@ -30,12 +30,12 @@ ASKER = "inbox-triage"
 ANSWERED = (
     "answered"  # the store's outcome for a reply from her, as against an expiry on the default
 )
-# Claude's call on its own recommendation, which reaches her in a digest she can veto (claude-config dcbf6edc8).
+# The store closes a question without a her-call tag on its own default at post time (claude-config dcbf6edc8).
 DECIDED = "decided"
 # How a settled question's note reads; an outcome not named here closed on the default without her.
 VERBS = {ANSWERED: "Answered", "": "Answered", DECIDED: "Decided on its default"}
-# Who may close a brief by answering drop, and how the close names them; an expiry is no one's call.
-DROP_BASIS = {ANSWERED: "she answered drop", DECIDED: "Claude decided drop, in her veto digest"}
+# Only her own answer closes a brief by drop; a default the store took, decided or expired, is not hers.
+DROP_BASIS = {ANSWERED: "she answered drop"}
 # "drop", "DECIDED: drop", or an option label before it: "(a) drop", "B: drop".
 DROP_ANSWER = re.compile(r"\W*(?:[a-d][).:]\s*)?(?:decided\W*)?drop\b", re.IGNORECASE)
 
@@ -58,6 +58,11 @@ def _store(script: pathlib.Path) -> ModuleType:
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def question_store(script: pathlib.Path = STORE_SCRIPT) -> ModuleType:
+    """The question store module, for the commands that act on questions already posted."""
+    return _store(script)
 
 
 def store_poster(script: pathlib.Path = STORE_SCRIPT) -> Poster:
@@ -139,7 +144,7 @@ class Asked:
 
     @property
     def drops(self) -> bool:
-        """She, or Claude in a call she can veto, answered "drop"; a question that expired on its default did not."""
+        """She answered "drop"; a question closed on its default, decided or expired, is not her answer."""
         return (
             self.state is State.CLOSED
             and self.outcome in DROP_BASIS

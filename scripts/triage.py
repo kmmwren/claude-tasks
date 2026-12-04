@@ -6,6 +6,7 @@ triage.py: keep the queue clean by collapsing bulk filings, promoting what passe
 
     triage.py promote [--llm] [--dry-run | --apply]    # default: dry run, no writes
     triage.py reopen <id>                              # put a brief triage closed back
+    triage.py reopen-decided-drops [--apply]           # put back briefs closed on a drop Claude decided
 
 Every inbox brief also gets a class (ready, needs-info, duplicate or drop) and a reason, in the
 report; --apply logs them, and logs a correction when the owner has since moved a brief against
@@ -68,6 +69,8 @@ from triage_close import (
     verdict_moves,
 )
 from triage_collapse import Collapse, apply_collapse, plan_collapses
+from triage_decided_drops import decided_drops, reopen_all
+from triage_decided_drops import plan_text as decided_drops_text
 from triage_declare import declare_empty
 from triage_drops import DropAsk, drop_move, drops_plan, plan_drops
 from triage_enrich import Fill, PredictFn, claude_predict, claude_search
@@ -84,7 +87,7 @@ from triage_promote import (
     rewrite,
 )
 from triage_quality import Finding, Quality, recheck
-from triage_questions import Poster, store_poster, unposted
+from triage_questions import Poster, question_store, store_poster, unposted
 from triage_route import (
     Decision,
     PlanOnce,
@@ -607,6 +610,18 @@ def _reopen(ap: argparse.ArgumentParser, brief_id: str | None, root: pathlib.Pat
     print(f"{brief_id} -> {folder}/")
 
 
+def _reopen_decided_drops(args: argparse.Namespace, root: pathlib.Path) -> None:
+    drops = decided_drops(root)
+    print(decided_drops_text(drops))
+    if not args.apply:
+        return
+    today = datetime.date.today().isoformat()
+    done = reopen_all(drops, root, today, question_store())
+    ids = [i for d in done for i in (d.brief_id, d.question_id)]
+    sync_commit(f"triage: reopen {len(done)} decided drops", root, ids=ids, paths=[MOVE_LOG])
+    print(f"reopened {len(done)} of {len(drops)}")
+
+
 def _add_mode(ap: argparse.ArgumentParser) -> None:
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--apply", action="store_true", help="write and commit (default: dry run)")
@@ -617,7 +632,7 @@ def _add_mode(ap: argparse.ArgumentParser) -> None:
 
 def _parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="Collapse, promote and close inbox briefs.")
-    ap.add_argument("command", choices=["promote", "reopen", "recheck"])
+    ap.add_argument("command", choices=["promote", "reopen", "reopen-decided-drops", "recheck"])
     ap.add_argument("brief_id", nargs="?", help="the brief `reopen` puts back")
     ap.add_argument("--root", type=pathlib.Path)
     _add_mode(ap)
@@ -710,6 +725,8 @@ def main(argv: list[str] | None = None) -> None:
     root = args.root or resolve_root()
     if args.command == "reopen":
         return _reopen(ap, args.brief_id, root)
+    if args.command == "reopen-decided-drops":
+        return _reopen_decided_drops(args, root)
     reset_capacity()  # a latch lasts the process, so queues run in it share one
     opts = _options(args, root)
     if args.command == "recheck":
