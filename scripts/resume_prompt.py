@@ -6,7 +6,10 @@ Reads the session's open ledger items (with the queue brief each handoff recorde
 metadata.brief and the background agents or tasks still running for it in metadata.agents),
 the closed items whose work a handoff moved into a still-open queue brief, and its mission
 from the long-running registry, so the prompt is rebuilt from live state at every handoff
-rather than written by hand.
+rather than written by hand. Above the ledger it prints the root goal of that work (its title, the
+user's definition of done, each milestone with its state, the checklist files with their unticked counts, the rule to put every
+open milestone and unticked item on the ledger, and the command that binds the session to it),
+found by walking each brief's `parent:` chain to its root.
 
 Usage:
   python scripts/resume_prompt.py [SESSION_ID]     # defaults to $CLAUDE_CODE_SESSION_ID
@@ -20,9 +23,12 @@ import os
 import pathlib
 import re
 import sys
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
+from bound_goals import bound_goals
+from goal_checklist import State, checklists_dir, milestone_states, refresh
+from session_goal import Goal, bind_command, goal_of
 from transition import find_brief
 
 OPEN_STATUSES = ("in_progress", "pending")
@@ -321,13 +327,97 @@ def _handoff_section(handed: list[Handoff]) -> str:
     return "\n".join([HANDOFF_INSTRUCTIONS, *(h.line() for h in handed)]) if handed else ""
 
 
+def _goal_of_brief(brief: pathlib.Path) -> Goal | None:
+    try:
+        return goal_of(brief.stem, brief.parent.parent)
+    except Exception as err:  # noqa: BLE001  a goal that cannot be read must not sink the prompt
+        print(f"resume_prompt: no goal for {brief}: {err}", file=sys.stderr)
+        return None
+
+
+def goal_for(items: list[Item], handed: list[Handoff]) -> Goal | None:
+    """The goal of the first open item, else handed-off brief, whose root brief serves one."""
+    briefs = [*(_absolute_brief(i.brief) for i in items), *(h.brief for h in handed)]
+    return next((g for g in (_goal_of_brief(b) for b in briefs if b) if g), None)
+
+
+CHECKLIST_ITEM = re.compile(r"^\s*- \[(.)\]")
+
+SCOPE_RULE = (
+    "Your scope is the whole goal, not only the items pasted below. Before working anything, create a "
+    "ledger item for each open milestone and for each unticked checklist item (every line not marked "
+    "[x], the indented ones under their parent), with metadata.brief set where a brief is named. Then "
+    "work them."
+)
+
+
+@dataclass(frozen=True)
+class Checklist:
+    """A checklist file of the goal and how many of its items are still unticked."""
+
+    path: pathlib.Path
+    total: int
+    unticked: int
+
+    @classmethod
+    def read(cls, path: pathlib.Path) -> Checklist:
+        marks = [m.group(1) for line in path.read_text(errors="replace").splitlines() if (m := CHECKLIST_ITEM.match(line))]
+        return cls(path, len(marks), sum(1 for mark in marks if mark != "x"))
+
+    def line(self) -> str:
+        return f"- {self.path} ({self.total} items, {self.unticked} unticked)"
+
+
+def _read_checklist(path: pathlib.Path) -> Checklist | None:
+    try:
+        return Checklist.read(path)
+    except OSError as err:
+        print(f"resume_prompt: skipping unreadable {path}: {err}", file=sys.stderr)
+        return None
+
+
+def checklists_for(goal: Goal) -> list[Checklist]:
+    """The goal's rendered `<id>.md` and any hand-kept `<id>-*.md` in the checklists folder."""
+    folder = checklists_dir()
+    paths = [folder / f"{goal.id}.md", *sorted(folder.glob(f"{goal.id}-*.md"))]
+    return [c for c in (_read_checklist(p) for p in paths if p.is_file()) if c]
+
+
+def goals_for(items: list[Item], handed: list[Handoff], session_id: str) -> list[Goal]:
+    """The goal a brief of the work walks to; else every goal the host binds to the session."""
+    goal = goal_for(items, handed)
+    if goal:
+        return [goal]
+    transcript = next(iter(sorted(projects_root().glob(f"*/{session_id}.jsonl"))), None)
+    return bound_goals(session_id, str(transcript or ""))
+
+
+def goal_section(goal: Goal) -> str:
+    words = [f'Definition of done (verbatim): "{goal.words}"'] if goal.words else []
+    states = milestone_states(goal)
+    open_ids = [m.id for m in states if m.state is not State.DONE]
+    lists = checklists_for(goal)
+    scope = [SCOPE_RULE] if open_ids or any(c.unticked for c in lists) else []
+    open_line = [f"Open milestones: {', '.join(open_ids)}"] if open_ids else []
+    files = ["Checklists:", *(c.line() for c in lists)] if lists else []
+    return "\n".join(
+        [f"Goal: {goal.title}", *words, "Milestones:", *(m.line for m in states), *open_line, *files, *scope]
+        + [f"bind: {bind_command(goal.id)}"]
+    )
+
+
 def render(
-    session_id: str, mission: Mission | None, items: list[Item], handed: list[Handoff] | None = None
+    session_id: str,
+    mission: Mission | None,
+    items: list[Item],
+    handed: list[Handoff] | None = None,
+    goals: Sequence[Goal] = (),
 ) -> str:
     open_lines = "\n".join(line for i in items for line in i.lines())
     sections = [s for s in (open_lines, _handoff_section(handed or [])) if s]
     body = "\n\n".join(sections) or "- (no open items: seed the next one from the mission)"
-    return f"{header(session_id, mission)}\n\n{INSTRUCTIONS}\n\n{body}\n"
+    top = "\n\n".join([header(session_id, mission), *(goal_section(g) for g in goals)])
+    return f"{top}\n\n{INSTRUCTIONS}\n\n{body}\n"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -341,7 +431,10 @@ def main(argv: list[str] | None = None) -> int:
     mission = Mission.lookup(args.session_id, registry_path(), jobs_root())
     root = ledger_root()
     items, handed = open_items(args.session_id, root), handoffs(args.session_id, root)
-    print(render(args.session_id, mission, items, handed), end="")
+    goals = goals_for(items, handed, args.session_id)
+    for goal in goals:
+        refresh(goal.queue)
+    print(render(args.session_id, mission, items, handed, goals), end="")
     return 0
 
 

@@ -96,9 +96,11 @@ from exit_basis import (
 )
 from facts import lacks_evidence
 from git_sync import sync_commit
+from goal_checklist import refresh as refresh_checklists
 from picks import note_choice
 from pr_wait import PrWait, is_pr_wait
 from readiness import brief_missing_fields
+from session_goal import bind_claim
 from supersession import SUPERSEDED_NOTE, Successors
 
 # Every lifecycle state == a folder of the same name.
@@ -805,8 +807,21 @@ def main(argv: list[str] | None = None) -> None:
     if a.status == "in-progress":
         note_choice(root, "pick", a.brief_id)
     print(f"{a.brief_id} → {a.status}: {new_path}")
+    _after_move(a.brief_id, a.status, bool(a.assignee), root)
     if a.status == "done":
         print(_next_line(root))
+
+
+def _after_move(brief_id: str, new_status: str, claimed: bool, root: pathlib.Path) -> None:
+    """Keep the goal in view: a claim binds the session to its goal, every move re-renders the checklists.
+
+    Both only warn on a fault; the brief has already moved.
+    """
+    if new_status == "in-progress" and claimed:
+        goal = bind_claim(brief_id, root)
+        if goal is not None:
+            print(f"goal: {goal.id} ({goal.title})")
+    refresh_checklists(root)
 
 
 def _cascade(brief_id: str, root: pathlib.Path, today: str | None) -> list[Any]:

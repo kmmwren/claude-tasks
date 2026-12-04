@@ -224,6 +224,12 @@ open items, plus a `/claude-tasks:action-task <brief-id>` line for every item th
 into a still-open brief (its `metadata.handed_to`, else `metadata.brief`), so the successor starts
 that work instead of seeding from nothing.
 
+Above the ledger it prints the goal block of the work: the root goal's title, the user's words,
+each milestone with its state, the checklist files (`<goal-id>.md`, rendered by `goal_checklist.py`, and
+any hand-kept `<goal-id>-*.md`) with their unticked counts, and a `bind:` line. It orders the
+successor to create a ledger item per open milestone and per unticked checklist item before working
+anything, so a cleared session keeps the whole goal and not only the items pasted into the prompt.
+
 One short line, never the whole pile. Name the direction if one was given. e.g.
 *"Parked 6 open items + 2 follow-ups under '<note>'; resume with `/tasks-next` when ready."*
 or *"Filed 6 open items to the inbox; run `/enrich` to turn them into briefs."*

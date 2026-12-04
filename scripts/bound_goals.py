@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""
+bound_goals.py: the goals a session is bound to, read the way the host's goal hook reads them.
+
+The host keeps goal files and binding rules in a hooks library (`$GOAL_HOOKS_LIB`, default
+`~/.claude/hooks/lib`: `goals.load` and `goal_binding.is_bound`). This runs that library in a child
+process, so its imports never mix with this plugin's, and turns each bound goal into a `Goal` whose
+queue is the known root named by the goal's queue folder. A missing library or a failure is a warning
+and no goals, never an error.
+
+  python scripts/bound_goals.py SESSION_ID [TRANSCRIPT]     # prints the bound goal ids
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import subprocess
+import sys
+from collections.abc import Mapping, Sequence
+
+from _paths import known_roots, warn
+from deps import queue_name, resolve_queue
+from session_goal import Goal
+
+LIB_ENV = "GOAL_HOOKS_LIB"
+DEFAULT_LIB = "~/.claude/hooks/lib"
+TIMEOUT_S = 20
+
+LOADER = """
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import goal_binding, goals
+sid, transcript = sys.argv[2], sys.argv[3] or None
+bound = [g for g in goals.load(None, lambda message: None)
+         if g.get("milestones") and goal_binding.is_bound(g, sid, transcript)]
+print(json.dumps([{**g, "queue_dir": goals.queue_dir(g)} for g in bound], default=str))
+"""
+
+
+def hooks_lib() -> pathlib.Path:
+    return pathlib.Path(os.environ.get(LIB_ENV) or DEFAULT_LIB).expanduser()
+
+
+def _rows(session_id: str, transcript: str) -> list[Mapping[str, object]]:
+    lib = hooks_lib()
+    if not (lib / "goal_binding.py").is_file():
+        return []
+    done = subprocess.run(
+        [sys.executable, "-c", LOADER, str(lib), session_id, transcript],
+        capture_output=True,
+        text=True,
+        timeout=TIMEOUT_S,
+        check=False,
+    )
+    if done.returncode:
+        raise RuntimeError(f"exited {done.returncode}: {done.stderr.strip()[-200:]}")
+    rows = json.loads(done.stdout or "[]")
+    return [r for r in rows if isinstance(r, Mapping)]
+
+
+def _text(row: Mapping[str, object], key: str) -> str:
+    value = row.get(key)
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _milestones(row: Mapping[str, object]) -> list[Mapping[str, object]]:
+    listed = row.get("milestones")
+    return [m for m in listed if isinstance(m, Mapping) and m.get("id")] if isinstance(listed, list) else []
+
+
+def _queue(row: Mapping[str, object], roots: Sequence[pathlib.Path]) -> pathlib.Path | None:
+    folder = pathlib.PurePosixPath(_text(row, "queue_dir"))
+    name = queue_name(pathlib.Path(folder)) if folder.name else ""
+    return resolve_queue(name, roots) if name else None
+
+
+def goal_of_row(row: Mapping[str, object], roots: Sequence[pathlib.Path]) -> Goal:
+    slug = _text(row, "slug")
+    queue = _queue(row, roots)
+    if queue is None:
+        warn(f"goal {slug}: no known queue for {_text(row, 'queue_dir')!r}; milestone states not read")
+    marks = _milestones(row)
+    return Goal(
+        slug,
+        _text(row, "title") or slug,
+        _text(row, "definition_of_done"),
+        tuple(str(m["id"]) for m in marks),
+        queue or pathlib.Path(os.devnull),
+        {str(m["id"]): str(m.get("title") or m["id"]) for m in marks},
+    )
+
+
+def bound_goals(session_id: str, transcript: str = "") -> list[Goal]:
+    """One Goal per goal the host binds to the session; empty (with a warning on a fault) when none or unreadable."""
+    try:
+        rows = _rows(session_id, transcript)
+    except Exception as err:  # noqa: BLE001  a prompt must still print without its goals
+        warn(f"bound goals not read: {err}")
+        return []
+    roots = known_roots(pathlib.Path(os.devnull))
+    return [goal_of_row(r, roots) for r in rows if _text(r, "slug")]
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    if not args:
+        sys.exit("usage: bound_goals.py SESSION_ID [TRANSCRIPT]")
+    for goal in bound_goals(args[0], args[1] if len(args) > 1 else ""):
+        print(goal.id)
+    return 0
+
+
+if __name__ == "__main__":  # pragma: no cover
+    sys.exit(main())

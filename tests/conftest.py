@@ -89,3 +89,13 @@ def _no_ambient_github_token(monkeypatch):
     import hygiene
 
     monkeypatch.setattr(hygiene, "with_github_token", dict)
+
+
+@pytest.fixture(autouse=True)
+def _isolated_goal_host(tmp_path_factory, monkeypatch):
+    """A move binds a session and renders checklists; no test may touch the real goal bindings or checklists."""
+    host = tmp_path_factory.mktemp("goal-host")
+    monkeypatch.setenv("CLAUDE_CHECKLISTS_DIR", str(host / "checklists"))
+    monkeypatch.setenv("GOAL_BINDING_SCRIPT", str(host / "no-goal-binding.py"))
+    for name in ("CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID"):
+        monkeypatch.delenv(name, raising=False)
