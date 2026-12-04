@@ -353,6 +353,7 @@ PR = "https://github.com/o/r/pull/7"
         ("", "## Log\n\nfixed in c99138c.\n"),
         ("", "## Log\n\nfixed in claude-tasks@c99138cf1a2b\n"),
         ("", "## Log\n\nchanged scripts/drain.py to read it.\n"),
+        ("", "## Log\n\nchanged ~/work-tasks/ready/x.md to read it.\n"),
     ],
     ids=[
         "closed_evidence",
@@ -372,6 +373,7 @@ PR = "https://github.com/o/r/pull/7"
         "bare sha",
         "repo@sha",
         "file path",
+        "home path",
     ],
 )
 def test_a_brief_closed_into_done_with_a_reference_is_not_flagged(tmp_path, front, body):
@@ -394,6 +396,10 @@ def test_a_brief_closed_into_done_with_a_reference_is_not_flagged(tmp_path, fron
         "## Evidence\n\nscripts/drain.py flagged 457 moves in o/r#12 at c99138c.\n",
         "## Log\n\nnoted that effaced 20261201 ids and v1.2 need a look.\n",
         "## Log\n\nsuperseded by nobody-filed-this\n",
+        "## Log\n\nsee zabc1234 in the notes\n",
+        "## Log\n\nsee abc1234x in the notes\n",
+        "## Log\n\nsee abc1234.md in the notes\n",
+        "## Log\n\nsee https://example.test/docs/page.html\n",
     ],
     ids=[
         "nothing",
@@ -403,6 +409,10 @@ def test_a_brief_closed_into_done_with_a_reference_is_not_flagged(tmp_path, fron
         "evidence section",
         "words and numbers that are not shas",
         "fold naming a brief that does not exist",
+        "hex run inside a longer word",
+        "hex run followed by a word character",
+        "hex run that is a file name stem",
+        "url that is not a github pull, commit or issue",
     ],
 )
 def test_a_brief_closed_into_done_with_no_reference_in_the_right_sections_is_flagged(
@@ -433,6 +443,13 @@ def test_a_supersession_counts_only_when_the_named_brief_exists(tmp_path):
     _ready_then_done(repo, "dangling", front="superseded_by: nobody-filed-this\n")
 
     assert _flagged(_measure(repo), "done_without_reference") == ["dangling"]
+
+
+def test_a_brief_superseded_by_itself_is_flagged(tmp_path):
+    repo = _repo(tmp_path)
+    _ready_then_done(repo, "selfsup", front="superseded_by: selfsup\n")
+
+    assert _flagged(_measure(repo), "done_without_reference") == ["selfsup"]
 
 
 def test_recorded_facts_evidence_counts_as_a_reference(tmp_path):
@@ -512,6 +529,14 @@ def test_a_fold_phrase_naming_the_brief_itself_is_flagged(tmp_path):
     assert _flagged(_measure(repo), "done_without_reference") == ["selfish"]
 
 
+def test_a_fold_phrase_outside_the_sections_that_can_say_done_is_flagged(tmp_path):
+    repo = _repo(tmp_path)
+    _file(repo, "carrier", _ago(5), folder="parked")
+    _ready_then_done(repo, "context-only", body="## Context\n\nfolded into carrier\n")
+
+    assert _flagged(_measure(repo), "done_without_reference") == ["context-only"]
+
+
 def _expired_question(repo, bid, answer):
     _ready_then_done(
         repo, bid, front="type: question\noutcome: expired\n", body=f"## Answer\n\n{answer}\n"
@@ -579,6 +604,21 @@ def test_every_unreferenced_brief_is_listed_in_the_text_and_in_days(tmp_path):
     assert sorted(_day(result, 2).done_without_reference) == ids
 
 
+def test_a_brief_closed_more_than_once_is_listed_once_in_its_day_and_in_the_text(tmp_path):
+    repo = _repo(tmp_path)
+    _file(repo, "x", _ago(5), folder="ready")
+    _move(repo, "x", _ago(3), src="ready", dst="done")
+    _move(repo, "x", _ago(3, 1), src="done", dst="ready")
+    _move(repo, "x", _ago(3, 2), src="ready", dst="done")
+    _move(repo, "x", _ago(3, 3), src="done", dst="ready")
+    _move(repo, "x", _ago(2), src="ready", dst="done")
+
+    result = _measure(repo)
+
+    assert _day(result, 3).done_without_reference == ["x"]
+    assert _has(result, "1 moved to done with no reference to the work: x")
+
+
 def test_a_brief_filed_straight_into_done_is_a_record_not_a_close_and_is_not_flagged(tmp_path):
     repo = _repo(tmp_path)
     _file(repo, "recorded", _ago(2), folder="done")
@@ -622,6 +662,17 @@ def test_a_delete_of_a_brief_that_exists_in_another_folder_now_is_explained(tmp_
     repo = _repo(tmp_path)
     _deleted(repo)
     _file(repo, "gone", _ago(1), folder="done")
+
+    assert _flagged(_measure(repo), "deleted_unexplained") == []
+
+
+def test_a_delete_of_a_brief_that_has_stood_in_another_folder_since_before_the_window_is_explained(
+    tmp_path,
+):
+    repo = _repo(tmp_path)
+    _file(repo, "gone", NOW - 30 * DAYS, folder="done")
+    _file(repo, "gone", NOW - 30 * DAYS, folder="ready")
+    _delete(repo, "gone", _ago(2), folder="ready")
 
     assert _flagged(_measure(repo), "deleted_unexplained") == []
 
@@ -691,6 +742,51 @@ def test_a_delete_is_still_flagged_when_the_message_says_duplicate_but_no_brief_
     _delete_with(repo, "dup", _ago(2), "remove a duplicate", "survivor", other_text=None)
 
     assert _flagged(_measure(repo), "deleted_unexplained") == ["dup"]
+
+
+@pytest.mark.parametrize("word", ["duplicate", "merge", "fold"])
+def test_a_delete_is_explained_by_each_merge_word_in_the_message(tmp_path, word):
+    repo = _repo(tmp_path)
+    _merge_setup(repo)
+    _delete_with(repo, "dup", _ago(2), f"tidy: {word}", "survivor", "## Goal\n\nunrelated edit\n")
+
+    assert _flagged(_measure(repo), "deleted_unexplained") == []
+
+
+def test_a_brief_whose_id_only_ends_with_the_deleted_id_does_not_explain_it(tmp_path):
+    repo = _repo(tmp_path)
+    _merge_setup(repo)
+    _delete_with(repo, "dup", _ago(2), "tidy", "survivor", "## Goal\n\nsee pre-dup\n")
+
+    assert _flagged(_measure(repo), "deleted_unexplained") == ["dup"]
+
+
+@pytest.mark.parametrize(
+    "other",
+    ["ready/nested/survivor.md", "notes/survivor.md", "ready/survivor.txt"],
+    ids=["nested deeper than a state folder", "not a state folder", "not markdown"],
+)
+def test_a_change_that_is_not_a_brief_does_not_explain_a_delete(tmp_path, other):
+    repo = _repo(tmp_path)
+    _merge_setup(repo)
+    (repo / "ready" / "dup.md").unlink()
+    (repo / other).parent.mkdir(parents=True, exist_ok=True)
+    (repo / other).write_text("## Goal\n\nsee dup\n")
+    _commit(repo, _ago(2), "remove a duplicate")
+
+    assert _flagged(_measure(repo), "deleted_unexplained") == ["dup"]
+
+
+def test_the_deleted_id_in_another_folder_does_not_count_as_another_brief_changed(tmp_path):
+    repo = _repo(tmp_path)
+    _file(repo, "dup", _ago(4), folder="ready")
+    _file(repo, "dup", _ago(4), folder="done")
+    (repo / "ready" / "dup.md").unlink()
+    _write(repo, "dup", "done", body="## Goal\n\nchanged\n")
+    _commit(repo, _ago(2), "remove a duplicate")
+    _delete(repo, "dup", _ago(1), folder="done")
+
+    assert _day(_measure(repo), 2).deleted_unexplained == ["dup"]
 
 
 def test_a_brief_whose_id_only_contains_the_deleted_id_does_not_explain_it(tmp_path):
