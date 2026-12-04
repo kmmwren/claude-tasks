@@ -27,6 +27,8 @@ from wake import RunKey
 STATE_DIR = "maintain"
 LAST_RUN_DIR = f"{STATE_DIR}/last-run"
 RUNS_DIR = f"{STATE_DIR}/runs"
+# Under the per-queue state dir, outside the repo: run logs are never committed.
+RUN_LOG_DIR = "maintain-runs"
 # A peer's clock may run this far ahead; a record stamped beyond it has not happened yet.
 CLOCK_SKEW = dt.timedelta(seconds=30)
 

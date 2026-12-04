@@ -34,6 +34,7 @@ import socket
 import sys
 from collections.abc import Callable, Iterator
 
+import daily_report
 from _paths import require_queue, resolve_root, warn
 from claim import IN_PROGRESS, Claim, Claimer, Lease, Target
 from deps import Brief, brief_id, done_ids, fm, read_briefs, unmet
@@ -42,7 +43,7 @@ from hygiene import Engine, Hygiene, HygieneResult
 from hygiene_lease import HygieneLeaser
 from maintain_config import MaintainSettings, Tier
 from maintain_report import Report, ReportKind
-from maintain_state import LastRun, RunLedger
+from maintain_state import RUN_LOG_DIR, LastRun, RunLedger
 from picks import state_dir
 from wake import Due, MalformedWake, ProbeRunner, Reading, Wake
 
@@ -50,7 +51,6 @@ WAKE_FOLDERS = ("ready", "inbox")
 CALLER = "claude-tasks-maintain"
 ACTION_SKILL = "/claude-tasks:action-task"
 SPAWN_REASON = "scheduled-wake"
-RUN_LOG_DIR = "maintain-runs"
 EX_TEMPFAIL = 75  # sysexits.h: skipped, the caller should retry later
 EX_FAILED = 1
 FAILING_REPORTS = frozenset(
@@ -197,6 +197,7 @@ class Maintainer:
         last = LastRun.read(self.root, self.tier.value)
         if last is not None and last.fresh(now, interval):
             return TickResult(ran=False)
+        daily_report.tick(self.root, now)
         result = self._work(now)
         try:
             result = self._with_hygiene(result, self._hygiene(now))
