@@ -715,34 +715,53 @@ def tmp_remote(repo):
     return repo.parent / "remote"
 
 
-def _burst_outlasts_no_timeout(monkeypatch):
-    """Take wall-clock out of a burst test: writers queue for the lock and the pusher settles as long as it takes.
+def _contend_for_the_lock(monkeypatch):
+    """Make the writer lock time out almost at once, so a burst forces DEFERRED results.
 
-    A DEFERRED write is a lock timeout and the pusher's settle cap is another; on a loaded machine
-    twenty serial commits outlast both, so the burst stops being one burst.
+    The pusher's settle cap is scaled out so the burst still reads as one burst however long the
+    re-runs take.
     """
-    monkeypatch.setattr(git_sync, "repo_lock", lambda r: C.repo_lock(r, timeout=600))
+    monkeypatch.setattr(git_sync, "repo_lock", lambda r: C.repo_lock(r, timeout=0.01, poll=0.002))
     monkeypatch.setenv("CLAUDE_TASKS_SWEEP_TIME_SCALE", "60")
+
+
+def _commit_until_recorded(brief_id, repo, deferrals):
+    """Re-run with the same args while DEFERRED, as the sync_commit contract tells a caller to."""
+    deadline = Deadline.in_(60)
+    while True:
+        result = git_sync.sync_commit(f"brief({brief_id}): captured", root=repo, ids=[brief_id])
+        if result is not git_sync.SyncResult.DEFERRED:
+            return result
+        deferrals.append(brief_id)
+        assert deadline.remaining() > 0, f"{brief_id} was still deferred after 60 s"
+
+
+@pytest.mark.parametrize("member", list(git_sync.SyncResult))
+def test_a_sync_result_has_no_truth_value(member):
+    with pytest.raises(TypeError, match="no truth value"):
+        bool(member)
 
 
 def test_twenty_concurrent_writes_commit_twenty_times_and_push_at_most_twice(tmp_path, monkeypatch):
     repo = make_repo(tmp_path)
     log, _, _ = _fake_git_on_path(tmp_path, monkeypatch)
-    _burst_outlasts_no_timeout(monkeypatch)
+    _contend_for_the_lock(monkeypatch)
     base = int(git(repo, "rev-list", "--count", "HEAD").stdout)
     ids = [f"burst-{i}" for i in range(20)]
     for brief_id in ids:
         (repo / "inbox" / f"{brief_id}.md").write_text(brief_id)
     start = threading.Barrier(len(ids))
+    deferrals: list[str] = []
 
     def write(brief_id):
         start.wait()
-        return git_sync.sync_commit(f"brief({brief_id}): captured", root=repo, ids=[brief_id])
+        return _commit_until_recorded(brief_id, repo, deferrals)
 
     with ThreadPoolExecutor(max_workers=len(ids)) as ex:
         results = list(ex.map(write, ids))
     assert wait_for_pusher_idle(repo)
 
+    assert deferrals, "the lock never timed out, so the re-run path went untested"
     assert results == [git_sync.SyncResult.COMMITTED] * 20
     assert int(git(repo, "rev-list", "--count", "HEAD").stdout) == base + 20
     assert _push_count(log) <= 2
