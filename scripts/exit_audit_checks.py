@@ -26,13 +26,12 @@ from readiness import section
 from transition import find_brief
 from triage_close import CLOSED_EVIDENCE, MOVE_LOG
 from triage_enrich import DECISION_LABEL
-from triage_sources import GH_ISSUE, SourceCheck, checkable_cited, cites_brief
+from triage_sources import GH_ISSUE, checkable_cited, cites_brief, is_auth_failure
 
 ROUTED_LOG = "routed.jsonl"
 GH_TIMEOUT = 30.0
 EXCERPT_CHARS = 3000
 MISSING_MARKERS = ("Could not resolve", "Not Found", "HTTP 404")
-AUTH_MARKERS = ("gh auth login", "GH_TOKEN", "HTTP 401", "Bad credentials")
 INFRASTRUCTURE_ERROR = "audit infrastructure error"
 _URL = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/(pull|issues|commit)/([0-9A-Za-z]+)")
 _SLUG = re.compile(r"(?<![\w/.-])([\w.-]+/[\w.-]+)#(\d+)\b")
@@ -153,6 +152,7 @@ class Lookup:
 
 
 RefLookup = Callable[[GitRef], Lookup]
+SourceLookup = Callable[[str], Found]
 Runner = Callable[..., "subprocess.CompletedProcess[str]"]
 
 
@@ -191,7 +191,7 @@ class Github:
 
 def _failed_lookup(stderr: str) -> Found:
     """Auth is tested first: a `gh` with no login says so before it asks GitHub anything."""
-    if any(marker in stderr for marker in AUTH_MARKERS):
+    if is_auth_failure(stderr):
         return Found.UNAUTHENTICATED
     missing = any(marker in stderr for marker in MISSING_MARKERS)
     return Found.MISSING if missing else Found.UNREADABLE
@@ -210,14 +210,23 @@ class Findings:
     def look_up(self, refs: Iterable[GitRef], lookup: RefLookup) -> None:
         for ref in refs:
             result = lookup(ref)
-            if result.found is Found.MISSING:
-                self.missing.append(str(ref))
-            elif result.found is Found.UNREADABLE:
-                self.unreadable.append(str(ref))
-            elif result.found is Found.UNAUTHENTICATED:
-                self.unauthenticated.append(str(ref))
-            else:
+            if not self._unresolved(str(ref), result.found):
                 self._found(ref, result)
+
+    def place_sources(self, sources: Iterable[str], find: SourceLookup) -> None:
+        for source in sources:
+            self._unresolved(source, find(source))
+
+    def _unresolved(self, name: str, found: Found) -> bool:
+        """File `name` under why it did not resolve; False when it did."""
+        unresolved = {
+            Found.MISSING: self.missing,
+            Found.UNREADABLE: self.unreadable,
+            Found.UNAUTHENTICATED: self.unauthenticated,
+        }.get(found)
+        if unresolved is not None:
+            unresolved.append(name)
+        return unresolved is not None
 
     def _found(self, ref: GitRef, result: Lookup) -> None:
         self.states[str(ref)] = result.state or "exists"
@@ -290,14 +299,14 @@ def _excerpt(body: str) -> Excerpt:
 
 
 def check_citations(
-    text: str, brief_id: str, lookup: RefLookup, other_exists: SourceCheck
+    text: str, brief_id: str, lookup: RefLookup, find_source: SourceLookup
 ) -> Checked:
     """The sources a search-promoted brief cites resolve; a labelled decision may cite none."""
     context = section(text, "Context")
     sources = _promoted_sources(text, brief_id)
     findings = Findings()
     findings.look_up(references(context), lookup)
-    findings.missing += [s for s in sources if not _is_github_ref(s) and not other_exists(s)]
+    findings.place_sources((s for s in sources if not _is_github_ref(s)), find_source)
     if not (sources or findings.states or findings.unreadable) and not findings.missing:
         if DECISION_LABEL in context:
             return Checked(

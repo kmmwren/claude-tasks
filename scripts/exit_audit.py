@@ -35,8 +35,10 @@ from exit_audit_checks import (
     Check,
     Checked,
     CheckName,
+    Found,
     Github,
     RefLookup,
+    SourceLookup,
     SourceReader,
     Verdict,
     check_citations,
@@ -61,7 +63,7 @@ from maintain_state import STATE_DIR, LastRun
 from transition import find_brief, move_brief
 from triage_close import CLOSING_FIELDS, REOPENED_FIELD
 from triage_enrich import SEARCH_TOOLS
-from triage_sources import QUEUE_BRIEF, LiveSources, SourceCheck
+from triage_sources import QUEUE_BRIEF, LiveSources
 
 TIER = "exit-audit"
 LOG = f"{STATE_DIR}/exit-audit.jsonl"
@@ -101,16 +103,22 @@ class AuditLog:
             fh.writelines(json.dumps(r.row(), sort_keys=True) + "\n" for r in results)
 
 
-def source_exists(root: pathlib.Path) -> SourceCheck:
-    """Whether a cited source is there now; a local path only has to exist, however shallow."""
+def source_found(root: pathlib.Path) -> SourceLookup:
+    """Whether a cited source is there now; a local path only has to exist, however shallow.
+
+    A source gh could not look up for want of a login is unauthenticated, so the audit reads it
+    as its own infrastructure error rather than failing, and reopening, a brief that was fine.
+    """
     live = LiveSources(root)
 
-    def exists(source: str) -> bool:
+    def found(source: str) -> Found:
         if source.startswith(("~", "/")):
-            return pathlib.Path(source).expanduser().exists()
-        return live(source)
+            return Found.FOUND if pathlib.Path(source).expanduser().exists() else Found.MISSING
+        if live.unverified(source):
+            return Found.UNAUTHENTICATED
+        return Found.FOUND if live(source) else Found.MISSING
 
-    return exists
+    return found
 
 
 def queue_brief_text(root: pathlib.Path) -> SourceReader:
@@ -213,7 +221,7 @@ class Auditor:
     history: History
     github: RefLookup
     judge: JudgeFn
-    other_exists: SourceCheck
+    find_source: SourceLookup
     today: dt.date
     dry_run: bool = False
     budget: int = JUDGE_BUDGET
@@ -257,7 +265,7 @@ class Auditor:
                 )
             case MoveClass.SEARCH_PROMOTED:
                 text = self.history.text(move)
-                checked = check_citations(text, move.brief_id, self.github, self.other_exists)
+                checked = check_citations(text, move.brief_id, self.github, self.find_source)
                 excerpts = cited_excerpts(text, move.brief_id, self.read_source)
                 case = Case(CaseKind.PROMOTED, move.brief_id, text, checked.states, excerpts)
                 return self._then_judge(move, checked, case)
@@ -343,7 +351,7 @@ def main(argv: list[str] | None = None) -> int:
         history,
         Github(),
         judge,
-        source_exists(root),
+        source_found(root),
         now.date(),
         a.dry_run,
         read_source=source_reader(root),

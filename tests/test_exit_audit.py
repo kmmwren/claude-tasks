@@ -119,7 +119,7 @@ def auditor(
         History(queue.root),
         lookup or stub(),
         judge,
-        lambda s: True,
+        lambda s: Found.FOUND,
         NOW.date(),
         dry_run,
     )
@@ -276,18 +276,29 @@ def test_a_missing_reference_still_fails_when_another_could_not_be_authenticated
 
 def test_citations_resolve_and_decisions_may_cite_nothing() -> None:
     cited = brief("p", log=SEARCH_LOG).replace("\nc\n", "\nSee o/r#4 and ~/nowhere/at/all.md\n")
-    assert check_citations(cited, "p", stub(), lambda s: True).check.verdict is Verdict.PASS
-    assert check_citations(cited, "p", stub(), lambda s: False).check.verdict is Verdict.FAIL
+    assert check_citations(cited, "p", stub(), lambda s: Found.FOUND).check.verdict is Verdict.PASS
+    assert (
+        check_citations(cited, "p", stub(), lambda s: Found.MISSING).check.verdict is Verdict.FAIL
+    )
     assert (
         check_citations(
-            cited, "p", stub(**{"4": Lookup(Found.MISSING)}), lambda s: True
+            cited, "p", stub(**{"4": Lookup(Found.MISSING)}), lambda s: Found.FOUND
         ).check.verdict
         is Verdict.FAIL
     )
     bare = brief("p").replace("\nc\n", "\nno sources\n")
-    assert check_citations(bare, "p", stub(), lambda s: True).check.verdict is Verdict.FAIL
+    assert check_citations(bare, "p", stub(), lambda s: Found.FOUND).check.verdict is Verdict.FAIL
     decided = brief("p").replace("\nc\n", "\nClaude's decision: do it\n")
-    assert check_citations(decided, "p", stub(), lambda s: True).check.verdict is Verdict.PASS
+    assert (
+        check_citations(decided, "p", stub(), lambda s: Found.FOUND).check.verdict is Verdict.PASS
+    )
+
+
+def test_a_cited_source_gh_could_not_log_in_to_read_is_unclear_not_missing() -> None:
+    cited = brief("p", log=SEARCH_LOG).replace("\nc\n", "\nSee ~/nowhere/at/all.md\n")
+    result = check_citations(cited, "p", stub(), lambda s: Found.UNAUTHENTICATED).check
+    assert result.verdict is Verdict.UNCLEAR
+    assert result.reason.startswith("audit infrastructure error: gh could not authenticate")
 
 
 def test_parked_needs_the_recorded_reason_not_an_inferred_one() -> None:
@@ -494,13 +505,30 @@ def test_a_deleted_brief_is_audited_for_its_lineage(queue: Queue) -> None:
     assert [r.check for r in audit.results] == ["lineage"] and audit.failed and audit.reopened == []
 
 
-def test_source_exists_checks_a_local_path_and_asks_the_live_check_for_the_rest(
+class _Live:
+    """A live check where o/r#4 exists and o/r#6 could not be looked up without a login."""
+
+    def __init__(self, root: pathlib.Path) -> None:
+        del root
+
+    def __call__(self, source: str) -> bool:
+        return source == "o/r#4"
+
+    def unverified(self, source: str) -> bool:
+        return source == "o/r#6"
+
+
+def test_source_found_checks_a_local_path_and_asks_the_live_check_for_the_rest(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(exit_audit, "LiveSources", lambda root: lambda source: source == "o/r#4")
-    exists = exit_audit.source_exists(tmp_path)
-    assert exists(str(tmp_path)) and not exists(str(tmp_path / "absent"))
-    assert exists("o/r#4") and not exists("o/r#5")
+    monkeypatch.setattr(exit_audit, "LiveSources", _Live)
+    found = exit_audit.source_found(tmp_path)
+    assert [found(str(tmp_path)), found(str(tmp_path / "absent"))] == [Found.FOUND, Found.MISSING]
+    assert [found("o/r#4"), found("o/r#5"), found("o/r#6")] == [
+        Found.FOUND,
+        Found.MISSING,
+        Found.UNAUTHENTICATED,
+    ]
 
 
 def test_untick_opens_each_criterion_and_leaves_a_brief_without_criteria_alone() -> None:
