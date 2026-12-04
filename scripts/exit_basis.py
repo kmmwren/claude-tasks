@@ -19,7 +19,7 @@ LEAVING_DONE = (CLOSED_REASON, CLOSED_EVIDENCE)
 LEAVING_PARKED = (PARKED_REASON, REVISIT)
 # A question brief closes by the store recording its outcome and when, not by ticking criteria.
 QUESTION = "question"
-CLOSED_OUTCOMES = ("answered", "expired", "superseded")
+CLOSED_OUTCOMES = ("answered", "expired", "superseded", "decided")
 _ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 

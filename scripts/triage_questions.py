@@ -30,6 +30,8 @@ ASKER = "inbox-triage"
 ANSWERED = (
     "answered"  # the store's outcome for a reply from her, as against an expiry on the default
 )
+# How a settled question's note reads; an outcome not named here closed on the default without her.
+VERBS = {ANSWERED: "Answered", "": "Answered", "decided": "Decided on its default"}
 DROP_ANSWER = re.compile(r"\W*(?:decided\W*)?drop\b", re.IGNORECASE)
 
 Poster = Callable[[InboxBrief, str], str | None]
@@ -154,5 +156,5 @@ class Asked:
             return (
                 f"- {self.blocker} disappeared unanswered {today}; asked again if still unsettled."
             )
-        verb = "Answered" if self.outcome in (ANSWERED, "") else "Expired unanswered, default taken"
+        verb = VERBS.get(self.outcome, "Expired unanswered, default taken")
         return f"- {verb} {today} ({self.blocker}): {self.answer or '_no answer recorded_'}"

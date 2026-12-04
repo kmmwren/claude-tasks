@@ -492,7 +492,7 @@ def question(outcome: str, answered_at: str) -> str:
     )
 
 
-@pytest.mark.parametrize("outcome", ["answered", "expired", "superseded"])
+@pytest.mark.parametrize("outcome", ["answered", "expired", "superseded", "decided"])
 def test_backstop_keeps_a_question_the_store_closed(tmp_path, outcome):
     repo = make_repo(tmp_path)
     (repo / "done" / "q-abc.md").write_text(question(outcome, "2026-12-03T22:11:19Z"))

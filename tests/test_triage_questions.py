@@ -1,5 +1,6 @@
 """Tests for triage_questions.py: a search's question reaches the store, and its answer comes back."""
 
+import pytest
 import triage
 from git_sync import SyncResult
 from triage_brief import NOTES, InboxBrief
@@ -68,10 +69,11 @@ def test_clearing_the_last_blocker_removes_the_line(tmp_path):
     assert "blockers: [q-a, q-b]" in with_blockers(brief, ("q-a", "q-b")).text
 
 
-def _question(root, folder, qid, answer=""):
+def _question(root, folder, qid, answer="", outcome=""):
     (root / folder).mkdir(parents=True, exist_ok=True)
+    recorded = f"outcome: {outcome}\n" if outcome else ""
     (root / folder / f"{qid}.md").write_text(
-        f"---\nid: {qid}\ntype: question\nstatus: {folder}\n---\n\n"
+        f"---\nid: {qid}\ntype: question\nstatus: {folder}\n{recorded}---\n\n"
         f"## Question\n\nClose or merge?\n\n## Context\n\n\n\n"
         f"## Default answer\n\nclose\n\n## Answer\n\n{answer}\n\n"
     )
@@ -82,6 +84,17 @@ def test_a_closed_question_carries_its_answer_flattened(tmp_path):
     asked = Asked.read(tmp_path, "q-x")
     assert asked.state is State.CLOSED and asked.settled and asked.answer == "Merge it, then close."
     assert asked.note(TODAY) == f"- Answered {TODAY} (q-x): Merge it, then close."
+
+
+@pytest.mark.parametrize(
+    ("outcome", "verb"),
+    [("decided", "Decided on its default"), ("expired", "Expired unanswered, default taken")],
+)
+def test_a_question_closed_on_its_default_says_how(tmp_path, outcome, verb):
+    _question(tmp_path, "done", "q-x", "close", outcome)
+    asked = Asked.read(tmp_path, "q-x")
+    assert asked.settled and not asked.supplies
+    assert asked.note(TODAY) == f"- {verb} {TODAY} (q-x): close"
 
 
 def test_an_open_question_is_not_settled(tmp_path):
