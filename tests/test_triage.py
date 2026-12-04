@@ -21,6 +21,18 @@ from tests.queue_helpers import inbox_text, installed_launcher, make_inbox
 BC = triage.BriefClass
 READY = dict(goal="Ship it.", criteria=("It ships.",), blocked_by="[]")
 LIVE = {"o/r#1", "o/r#2"}.__contains__
+
+
+class OfflineSources:
+    """LiveSources with a fixed set of live references and no lookup that could lack a login."""
+
+    def __call__(self, source: str) -> bool:
+        return LIVE(source)
+
+    def unverified(self, source: str) -> bool:
+        return False
+
+
 GATE = triage.Gate(LIVE)
 PEERS = {
     f"peer-a-{h}": inbox_text(f"peer-a-{h}", title=f"Peer a ({h})", tags="[peer]")
@@ -97,7 +109,7 @@ def test_progress_logs_each_batch(tmp_path, capsys):
 
 @pytest.fixture
 def offline(monkeypatch):
-    monkeypatch.setattr(triage, "LiveSources", lambda root, prs: LIVE)
+    monkeypatch.setattr(triage, "LiveSources", lambda root, prs: OfflineSources())
 
 
 def test_main_prints_the_dry_run_report(tmp_path, capsys, offline):

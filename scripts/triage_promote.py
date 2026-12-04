@@ -138,15 +138,27 @@ def _fills(
     return [(by_id[bid], fill) for bid, fill in fills]
 
 
+def _never(_source: str) -> bool:
+    return False
+
+
 @dataclasses.dataclass(frozen=True)
 class Gate:
-    """The readiness gate from inbox/ to ready/, judging citations with `exists`."""
+    """The readiness gate from inbox/ to ready/, judging citations with `exists`.
+
+    `unverified` names a source that could not be looked up (gh had no login); it is not live, yet
+    not known to be gone either.
+    """
 
     exists: SourceCheck
     world: World | None = None
+    unverified: SourceCheck = _never
 
     def live_sources(self, brief: InboxBrief) -> list[str]:
         return [s for s in sorted(brief.sources) if self.exists(s)]
+
+    def cites_unverified(self, brief: InboxBrief) -> bool:
+        return any(map(self.unverified, brief.sources))
 
     def with_cited_context(self, brief: InboxBrief) -> InboxBrief:
         """A filed context that names no source gains a line listing the brief's sources that exist."""
@@ -233,9 +245,10 @@ class Gate:
         return _incomplete(brief) and bool(self.live_sources(brief))
 
     def needs_search(self, brief: InboxBrief, today: str) -> bool:
-        """Incomplete, citing nothing live, not waiting on her answer, nor searched within the cooldown."""
+        """Incomplete, citing nothing live or unverified, not waiting on her answer, nor searched within the cooldown."""
         fresh = not _searched_recently(brief, today) and not awaiting_answer(brief)
-        return _incomplete(brief) and fresh and not self.live_sources(brief)
+        nothing_cited = not self.live_sources(brief) and not self.cites_unverified(brief)
+        return _incomplete(brief) and fresh and nothing_cited
 
     def enrich_all(
         self, briefs: Sequence[InboxBrief], predict: PredictFn, size: int, jobs: int

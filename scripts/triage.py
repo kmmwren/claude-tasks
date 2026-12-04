@@ -676,7 +676,8 @@ def _options(args: argparse.Namespace, root: pathlib.Path) -> Options:
     states = PrStates()
     today = datetime.date.today().isoformat()
     world = World(root, datetime.date.fromisoformat(today), states)
-    gate = Gate(LiveSources(root, prs=states), world)
+    live = LiveSources(root, prs=states)
+    gate = Gate(live, world, live.unverified)
     calls = _llm_calls(args, root)
     base = Options(
         root, args.apply, gate, calls.predict, args.batch_size, args.jobs, args.limit, today

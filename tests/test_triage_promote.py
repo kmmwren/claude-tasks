@@ -166,6 +166,14 @@ def test_a_raw_capture_citing_nothing_needs_a_search_not_a_fill(tmp_path):
     assert not GATE.needs_search(_brief(tmp_path, title="Fix o/r#1"), TODAY)
 
 
+def test_a_brief_citing_a_source_gh_could_not_look_up_is_not_sent_to_search(tmp_path):
+    brief = _brief(tmp_path, title="Fix o/r#9")
+    assert Gate({}.__contains__).needs_search(brief, TODAY)
+    unverified = Gate({}.__contains__, unverified={"o/r#9"}.__contains__)
+    assert not unverified.needs_search(brief, TODAY)
+    assert not unverified.live_sources(brief)
+
+
 def test_a_raw_capture_promotes_on_work_the_search_found(tmp_path):
     found = GATE.searched(_capture(tmp_path), _searched(Basis.FOUND, "Tracked in o/r#1."))
     assert found is not None and "Tracked in o/r#1." in found.candidate.context

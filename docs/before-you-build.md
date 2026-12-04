@@ -1,3 +1,18 @@
+## 2026-12-04 a gh with no login is not a missing reference
+
+Brief: `~/work-tasks/ready/triage-ghresolves-and-prstate-report-gh.md`.
+
+1. **Outcome check.** Under launchd gh exits 4 asking for `gh auth login` / `GH_TOKEN`. `tests/test_triage_sources.py` proves `pr_state` returns `PrState.UNAUTHENTICATED` and `gh_resolves` returns None for that, and `tests/test_triage_promote.py` proves a brief citing such a source is not sent to search; each fails with its source line reverted.
+2. **True constraints.** Capture stays fast and hygiene runs async (decisions/2026-11-17-capture-stays-fast-hygiene-runs-async.md), so triage must not drop, demote or search-stamp a brief for want of a token, and a tick never crashes: the answer is a value, not an exception.
+3. **Check first.** Callers of `pr_state`: `unblock.merged_prs`, `triage_evidence.PrStates`, `triage_events.PrMerged.outlook`, `LiveSources`. All but `LiveSources` already read anything not OPEN/MERGED as "stays where it is".
+4. **Already exists.** `exit_audit_checks.AUTH_MARKERS` on branch `exit-audit-gh-auth`; the marker list now lives once in `triage_sources.AUTH_MARKERS` / `is_auth_failure`, which that module already imports from.
+5. **Cheapest experiment.** Fake `subprocess.run` with the real stderr and read what `LiveSources` answers.
+6. **Waiting.** None.
+7. **Interface.** `PrState.UNAUTHENTICATED`, `gh_resolves -> bool | None`, `LiveSources.unverified`, `Gate.unverified`. Additive.
+8. **Cost.** None; one stderr line per process.
+9. **Risk.** Low. An unverified source still never promotes a brief (fails closed).
+10. **Capture.** The `infrastructure error` stderr line in the maintain log.
+
 ## 2026-12-04 superseded closes record their successor
 
 Brief: `~/work-tasks/ready/superseded-closes-record-their-successor-in.md`.

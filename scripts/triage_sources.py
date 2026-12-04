@@ -15,11 +15,13 @@ Stdlib only.
 """
 
 import enum
+import functools
 import pathlib
 import re
 import subprocess
 from collections.abc import Callable
 
+from _paths import warn
 from transition import find_brief
 
 _URL = r"https?://[^\s)>\]`'\"]+"
@@ -43,11 +45,27 @@ class PrState(enum.StrEnum):
     MERGED = "MERGED"
     CLOSED = "CLOSED"
     NOT_A_PR = "NOT_A_PR"
+    UNAUTHENTICATED = "UNAUTHENTICATED"  # gh had no login: the PR was never looked up
 
 
 SourceCheck = Callable[[str], bool]
 PrStateCheck = Callable[[str, int], PrState | None]
+GhCheck = Callable[[str], bool | None]  # None: gh had no login, so the question went unanswered
 NOT_A_PR_MESSAGE = "Could not resolve to a PullRequest"
+AUTH_MARKERS = ("gh auth login", "GH_TOKEN", "HTTP 401", "Bad credentials")
+
+
+def is_auth_failure(stderr: str) -> bool:
+    """`gh` failed for want of a login, which says nothing about whether the thing asked for exists."""
+    return any(marker in stderr for marker in AUTH_MARKERS)
+
+
+@functools.cache
+def _report_unauthenticated() -> None:
+    warn(
+        "gh has no login; GitHub references are left unverified, not treated as missing",
+        "infrastructure error",
+    )
 
 
 def _is_source(token: str) -> bool:
@@ -60,21 +78,33 @@ def cited_sources(text: str) -> set[str]:
     return {t.rstrip(".,;:") for t in SOURCE.findall(text) if _is_source(t)}
 
 
-def gh_resolves(api_path: str) -> bool:
-    """True when the GitHub API answers `api_path`; offline or unknown counts as not found."""
+def gh_resolves(api_path: str) -> bool | None:
+    """True when the GitHub API answers `api_path`, None when gh has no login; offline or unknown counts as not found."""
     try:
-        return (
-            subprocess.run(
-                ["gh", "api", api_path, "--silent"], capture_output=True, timeout=30
-            ).returncode
-            == 0
+        done = subprocess.run(
+            ["gh", "api", api_path, "--silent"], capture_output=True, text=True, timeout=30
         )
     except (OSError, subprocess.SubprocessError):
         return False
+    if done.returncode != 0 and is_auth_failure(done.stderr or ""):
+        _report_unauthenticated()
+        return None
+    return done.returncode == 0
+
+
+def _failed_state(stderr: str) -> PrState | None:
+    """Auth is tested first: a `gh` with no login says so before it asks GitHub anything."""
+    if is_auth_failure(stderr):
+        _report_unauthenticated()
+        return PrState.UNAUTHENTICATED
+    return PrState.NOT_A_PR if NOT_A_PR_MESSAGE in stderr else None
 
 
 def pr_state(repo: str, number: int) -> PrState | None:
-    """The state `gh pr view` reports; None when it could not be read, so the PR stays unverified."""
+    """The state `gh pr view` reports; None when it could not be read, so the PR stays unverified.
+
+    A gh with no login gives `PrState.UNAUTHENTICATED`, which no caller may read as a missing PR.
+    """
     try:
         done = subprocess.run(
             ["gh", "pr", "view", str(number), "-R", repo, "--json", "state", "-q", ".state"],
@@ -85,12 +115,12 @@ def pr_state(repo: str, number: int) -> PrState | None:
     except (OSError, subprocess.SubprocessError):
         return None
     if done.returncode != 0:
-        return PrState.NOT_A_PR if NOT_A_PR_MESSAGE in done.stderr else None
+        return _failed_state(done.stderr or "")
     try:
         state = PrState(done.stdout.strip())
     except ValueError:
         return None
-    return None if state is PrState.NOT_A_PR else state
+    return None if state in (PrState.NOT_A_PR, PrState.UNAUTHENTICATED) else state
 
 
 def specific_path(path: pathlib.Path) -> bool:
@@ -101,22 +131,34 @@ def specific_path(path: pathlib.Path) -> bool:
 
 
 class LiveSources:
-    """Whether a cited source exists now, each answer cached for the run."""
+    """Whether a cited source exists now, each answer cached for the run.
+
+    A source gh could not look up for want of a login is not live, but `unverified` names it, so a
+    caller never reads the missing login as a missing source.
+    """
 
     def __init__(
         self,
         root: pathlib.Path,
-        gh: Callable[[str], bool] = gh_resolves,
+        gh: GhCheck = gh_resolves,
         prs: PrStateCheck = pr_state,
     ) -> None:
-        self._root, self._gh, self._prs, self._seen = root, gh, prs, dict[str, bool]()
+        self._root, self._gh, self._prs = root, gh, prs
+        self._seen = dict[str, bool | None]()
 
     def __call__(self, source: str) -> bool:
+        return bool(self._answer(source))
+
+    def unverified(self, source: str) -> bool:
+        """gh had no login when `source` was looked up, so it is neither live nor known to be gone."""
+        return self._answer(source) is None
+
+    def _answer(self, source: str) -> bool | None:
         if source not in self._seen:
             self._seen[source] = self._exists(source)
         return self._seen[source]
 
-    def _exists(self, source: str) -> bool:
+    def _exists(self, source: str) -> bool | None:
         if m := GH_ISSUE.fullmatch(source):
             return self._issue_or_open_pr(m[1], int(m[2]), "/pull/" in source)
         if m := GH_TREE.fullmatch(source):
@@ -125,19 +167,22 @@ class LiveSources:
             return find_brief(m[1], self._root) is not None
         return source.startswith(("~", "/")) and specific_path(pathlib.Path(source).expanduser())
 
-    def _issue_or_open_pr(self, repo: str, number: int, is_pr_link: bool) -> bool:
+    def _issue_or_open_pr(self, repo: str, number: int, is_pr_link: bool) -> bool | None:
         """A PR holds only while open; a bare `o/r#N` that is not a PR is checked as an issue."""
         state = self._prs(repo, number)
+        if state is PrState.UNAUTHENTICATED:
+            return None
         if state is PrState.NOT_A_PR and not is_pr_link:
             return self._gh(f"repos/{repo}/issues/{number}")
         return state is PrState.OPEN
 
-    def _branch_exists(self, repo: str, parts: list[str]) -> bool:
+    def _branch_exists(self, repo: str, parts: list[str]) -> bool | None:
         """A tree or blob link holds while a leading part of its path is a live branch; branch names may hold slashes."""
-        return any(
-            self._gh(f"repos/{repo}/branches/{'/'.join(parts[:n])}")
-            for n in range(1, len(parts) + 1)
-        )
+        for n in range(1, len(parts) + 1):
+            answer = self._gh(f"repos/{repo}/branches/{'/'.join(parts[:n])}")
+            if answer is not False:
+                return answer
+        return False
 
 
 def checkable(source: str) -> bool:

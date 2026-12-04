@@ -14,6 +14,7 @@ from triage_sources import (
     gh_resolves,
     grounded,
     holds,
+    is_auth_failure,
     pr_state,
     self_grounded,
     specific_path,
@@ -263,3 +264,79 @@ def test_a_citation_of_a_shape_live_sources_cannot_resolve_fails_closed(tmp_path
 def test_a_brief_is_named_by_its_folder_path_wherever_it_sits():
     assert cites_brief("~/work-tasks/inbox/clear-down.md", "clear-down")
     assert not cites_brief("ready/clear-down-later.md", "clear-down")
+
+
+AUTH_STDERR = [
+    "To use GitHub CLI in automation, set the GH_TOKEN environment variable.",
+    "gh: To get started with GitHub CLI, please run:  gh auth login",
+    "gh: Bad credentials (HTTP 401)",
+]
+
+
+@pytest.fixture(autouse=True)
+def _announce_again():
+    triage_sources._report_unauthenticated.cache_clear()
+
+
+@pytest.mark.parametrize("stderr", AUTH_STDERR)
+def test_a_gh_with_no_login_is_an_auth_failure(stderr):
+    assert is_auth_failure(stderr)
+
+
+@pytest.mark.parametrize(
+    "stderr", ["HTTP 404: Not Found", "error connecting to api.github.com", ""]
+)
+def test_other_gh_failures_are_not_auth_failures(stderr):
+    assert not is_auth_failure(stderr)
+
+
+@pytest.mark.parametrize("stderr", AUTH_STDERR)
+def test_pr_state_reports_a_missing_login_not_a_missing_pr(monkeypatch, stderr):
+    _gh_answers(monkeypatch, 4, err=stderr)
+    assert pr_state("o/r", 7) is PrState.UNAUTHENTICATED
+
+
+@pytest.mark.parametrize("stderr", AUTH_STDERR)
+def test_gh_resolves_reports_a_missing_login_not_a_missing_reference(monkeypatch, stderr):
+    _gh_answers(monkeypatch, 4, err=stderr)
+    assert gh_resolves("repos/o/r") is None
+
+
+def test_gh_resolves_still_calls_an_unknown_reference_not_found(monkeypatch):
+    _gh_answers(monkeypatch, 1, err="gh: Not Found (HTTP 404)")
+    assert gh_resolves("repos/o/r") is False
+
+
+def test_a_missing_login_is_announced_once_as_an_infrastructure_error(monkeypatch, capsys):
+    _gh_answers(monkeypatch, 4, err=AUTH_STDERR[0])
+    pr_state("o/r", 7), pr_state("o/r", 8), gh_resolves("repos/o/r")
+    assert capsys.readouterr().err.count("infrastructure error") == 1
+
+
+def test_an_ordinary_failure_is_not_announced_as_a_login_problem(monkeypatch, capsys):
+    _gh_answers(monkeypatch, 1, err="HTTP 404: Not Found")
+    gh_resolves("repos/o/r")
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize(
+    "source",
+    ["https://github.com/o/r/pull/7", "o/r#7", "https://github.com/o/r/tree/feat/x/a.md"],
+)
+def test_a_source_looked_up_without_a_login_is_unverified_not_gone(queue, source):
+    live = LiveSources(queue, lambda _path: None, FakePrs({("o/r", 7): PrState.UNAUTHENTICATED}))
+    assert not live(source)
+    assert live.unverified(source)
+
+
+def test_a_source_that_is_gone_is_not_unverified(queue):
+    live = LiveSources(queue, FakeGh(set()), FakePrs({("o/r", 8): PrState.CLOSED}))
+    assert not live("o/r#8")
+    assert not live.unverified("o/r#8")
+    assert not live.unverified("https://github.com/o/r/tree/gone/a.md")
+
+
+def test_a_login_failure_stops_the_branch_walk_at_once(queue):
+    calls = list[str]()
+    LiveSources(queue, lambda path: calls.append(path))("https://github.com/o/r/tree/feat/x/a.md")
+    assert calls == ["repos/o/r/branches/feat"]
