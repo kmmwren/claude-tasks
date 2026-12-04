@@ -84,6 +84,27 @@ def with_blockers(brief: InboxBrief, blockers: tuple[str, ...]) -> InboxBrief:
     return brief.with_field(BLOCKERS, f"[{', '.join(blockers)}]")
 
 
+@dataclasses.dataclass(frozen=True)
+class Gap:
+    """A section the readiness gate reads, and how an answer is written into it."""
+
+    field: str
+    section: str
+    render: Callable[[str], str]
+
+
+GAPS = (
+    Gap("goal", "Goal", str),
+    Gap("criteria", "Success criteria", "- [ ] {}".format),
+)
+
+
+def with_answer(brief: InboxBrief, answer: str) -> InboxBrief:
+    """The brief with `answer`, verbatim, in each section the gate found missing; the gate still judges it."""
+    gaps = [g for g in GAPS if g.field in brief.missing]
+    return functools.reduce(lambda b, g: b.with_section(g.section, g.render(answer)), gaps, brief)
+
+
 class State(enum.Enum):
     OPEN = "blocked"
     CLOSED = "done"
@@ -117,6 +138,11 @@ class Asked:
             and self.outcome == ANSWERED
             and bool(DROP_ANSWER.match(self.answer))
         )
+
+    @property
+    def supplies(self) -> bool:
+        """Her own words, which may stand in for a field the brief lacks; a default that stood is not hers."""
+        return self.state is State.CLOSED and self.outcome in (ANSWERED, "") and bool(self.answer)
 
     @property
     def settled(self) -> bool:

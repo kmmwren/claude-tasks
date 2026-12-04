@@ -23,7 +23,7 @@ import datetime
 import json
 import pathlib
 import sys
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 
 from _paths import resolve_root
 from class_log import BriefClass, ClassLog, Verdict
@@ -268,6 +268,16 @@ def _record_unsettled(unsettled: Sequence[Unsettled], opts: Options, report: Rep
     return sorted(written)
 
 
+def _name_gaps(folded: Iterable[InboxBrief]) -> None:
+    """Say what each folded brief still lacks, since the answer alone does not make it ready."""
+    for brief in folded:
+        if brief.missing:
+            print(
+                f"triage: {brief.id}: answer folded, still missing {', '.join(brief.missing)}",
+                file=sys.stderr,
+            )
+
+
 def _fold_answers(opts: Options, report: Report) -> tuple[list[str], list[Move]]:
     """Bring each settled question's answer into the brief waiting on it, so the search takes it up.
 
@@ -279,6 +289,7 @@ def _fold_answers(opts: Options, report: Report) -> tuple[list[str], list[Move]]
         (b, f) for b in inbox if b.id not in drops and (f := answered(b, opts.root, opts.today))
     ]
     written = [b.id for b, f in folds if opts.apply and rewrite(b, f, opts.root)]
+    _name_gaps(f for _, f in folds)
     report.answers_folded = len(written) if opts.apply else len(folds)
     return written, list(drops.values())
 
