@@ -633,6 +633,15 @@ def test_the_reference_is_read_from_where_the_brief_is_now(tmp_path):
     assert _flagged(_measure(repo), "done_without_reference") == []
 
 
+def test_a_brief_that_left_done_again_is_a_reopen_not_a_close_and_is_not_flagged(tmp_path):
+    repo = _repo(tmp_path)
+    _ready_then_done(repo, "reopened")
+    _move(repo, "reopened", _ago(1), src="done", dst="blocked")
+    _ready_then_done(repo, "still-done")
+
+    assert _flagged(_measure(repo), "done_without_reference") == ["still-done"]
+
+
 def test_a_brief_that_vanished_after_moving_to_done_has_no_reference_to_read(tmp_path):
     repo = _repo(tmp_path)
     _ready_then_done(repo, "vanished")

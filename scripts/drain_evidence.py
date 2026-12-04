@@ -47,6 +47,7 @@ _FOLD = re.compile(
 )
 # These closed_reason labels only name a basis; the evidence, successor or reason they promise is checked apart.
 _LABEL_ONLY = frozenset({"evidence", "superseded", "wont-do", CRITERIA_BASIS})
+DONE = "done"
 EXPIRED = "expired"
 # The store outcomes for a question that closed on its default, as against ANSWERED by her.
 ON_DEFAULT = frozenset({EXPIRED, "decided"})
@@ -91,6 +92,11 @@ class Briefs:
 
     def exists(self, brief_id: str) -> bool:
         return brief_id in self._paths
+
+    def left_done(self, brief_id: str) -> bool:
+        """True when the brief is now outside done/: it was reopened, so its move to done was not a close."""
+        path = self._paths.get(brief_id)
+        return path is not None and path.parent.name != DONE
 
     def _read(self, brief_id: str) -> tuple[str, dict[str, str]] | None:
         if brief_id not in self._fields:

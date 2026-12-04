@@ -49,14 +49,14 @@ from collections.abc import Collection, Iterable, Iterator, Sequence
 from _dates import parse_moment
 from _paths import TASK_DIRS, resolve_root, warn
 from deps import fm, parse_list
-from drain_evidence import Briefs, DrainError
+from drain_evidence import DONE, Briefs, DrainError
 from drain_merges import merged_in_commit, run_git
 from triage_runs import RunTotals, totals
 
 MAX_OLDEST_DAYS = 14  # assumed limit, awaiting a ruling: how old the oldest inbox brief may be
 WINDOW_DAYS = 7
 DAY = dt.timedelta(days=1)
-INBOX, READY, DONE = "inbox", "ready", "done"
+INBOX, READY = "inbox", "ready"
 OPEN_FOLDERS = tuple(f for f in TASK_DIRS if f != DONE)
 IN_FLIGHT = ("in-progress", "blocked")  # a bounce back to ready from here is not a new arrival
 FINISHABLE = (READY, *IN_FLIGHT)  # a move from here into done is throughput, if it was finished
@@ -286,7 +286,11 @@ def _day(
         ready_done=sum(basis[m.brief] not in NOT_THROUGHPUT for m in finished),
         ready_closed_other=sum(basis[m.brief] in NOT_THROUGHPUT for m in finished),
         done_without_reference=_ids(
-            m for m in closed if m.brief not in unanswered and not briefs.has_reference(m.brief)
+            m
+            for m in closed
+            if m.brief not in unanswered
+            and not briefs.left_done(m.brief)
+            and not briefs.has_reference(m.brief)
         ),
         questions_expired_unanswered=unanswered,
         deleted_unexplained=_ids(m for m in moves if m in bad),
