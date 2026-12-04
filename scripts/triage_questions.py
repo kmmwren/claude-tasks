@@ -30,9 +30,14 @@ ASKER = "inbox-triage"
 ANSWERED = (
     "answered"  # the store's outcome for a reply from her, as against an expiry on the default
 )
+# Claude's call on its own recommendation, which reaches her in a digest she can veto (claude-config dcbf6edc8).
+DECIDED = "decided"
 # How a settled question's note reads; an outcome not named here closed on the default without her.
-VERBS = {ANSWERED: "Answered", "": "Answered", "decided": "Decided on its default"}
-DROP_ANSWER = re.compile(r"\W*(?:decided\W*)?drop\b", re.IGNORECASE)
+VERBS = {ANSWERED: "Answered", "": "Answered", DECIDED: "Decided on its default"}
+# Who may close a brief by answering drop, and how the close names them; an expiry is no one's call.
+DROP_BASIS = {ANSWERED: "she answered drop", DECIDED: "Claude decided drop, in her veto digest"}
+# "drop", "DECIDED: drop", or an option label before it: "(a) drop", "B: drop".
+DROP_ANSWER = re.compile(r"\W*(?:[a-d][).:]\s*)?(?:decided\W*)?drop\b", re.IGNORECASE)
 
 Poster = Callable[[InboxBrief, str], str | None]
 """Posts a brief's question and returns the blocker naming it, or None when it went nowhere."""
@@ -134,10 +139,10 @@ class Asked:
 
     @property
     def drops(self) -> bool:
-        """She answered "drop"; a question that expired on its default is not her answer."""
+        """She, or Claude in a call she can veto, answered "drop"; a question that expired on its default did not."""
         return (
             self.state is State.CLOSED
-            and self.outcome == ANSWERED
+            and self.outcome in DROP_BASIS
             and bool(DROP_ANSWER.match(self.answer))
         )
 

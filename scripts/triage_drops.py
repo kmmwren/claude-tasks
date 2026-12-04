@@ -20,11 +20,23 @@ from class_log import BriefClass, Verdict
 from triage_brief import InboxBrief
 from triage_close import Move, Reason, eligible
 from triage_promote import rewrite
-from triage_questions import Asked, Poster, awaiting_answer, question_blockers, with_blockers
+from triage_questions import (
+    ANSWERED,
+    DECIDED,
+    DROP_BASIS,
+    VERBS,
+    Asked,
+    Poster,
+    awaiting_answer,
+    question_blockers,
+    with_blockers,
+)
 
 NO_REASON = "no reason given"
 ASKED_DROP = re.compile(r"^- Asked \S+ \((q-[0-9a-f]+)\): Drop inbox brief ", re.MULTILINE)
-REPLIED = re.compile(r"^- Answered \S+ \((q-[0-9a-f]+)\)", re.MULTILINE)
+REPLIED = re.compile(
+    rf"^- (?:{VERBS[ANSWERED]}|{VERBS[DECIDED]}) \S+ \((q-[0-9a-f]+)\)", re.MULTILINE
+)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -87,20 +99,20 @@ def plan_drops(verdicts: Sequence[Verdict], inbox: Mapping[str, InboxBrief]) -> 
 
 
 def _replied(brief: InboxBrief) -> bool:
-    """She answered a drop question about this brief; an expired one does not count."""
+    """A drop question about this brief was answered or decided; an expired one does not count."""
     return bool(set(REPLIED.findall(brief.notes)) & set(ASKED_DROP.findall(brief.notes)))
 
 
 def drop_move(brief: InboxBrief, root: pathlib.Path) -> Move | None:
-    """The close for a brief one of whose questions she answered "drop", if it is still hers to close."""
+    """The close for a brief one of whose questions was answered or decided "drop", if it is still hers to close."""
     if not eligible(brief):
         return None
     asked = dict.fromkeys((*question_blockers(brief), *REPLIED.findall(brief.notes)))
     for blocker in asked:
-        if Asked.read(root, blocker).drops:
-            return Move(
-                brief.id, brief.title, "inbox", Reason.DROPPED, f"{blocker}: she answered drop"
-            )
+        settled = Asked.read(root, blocker)
+        if settled.drops:
+            basis = DROP_BASIS[settled.outcome]
+            return Move(brief.id, brief.title, "inbox", Reason.DROPPED, f"{blocker}: {basis}")
     return None
 
 
