@@ -10,6 +10,9 @@ dev = ["pytest>=8", "pytest-cov>=5", "ruff>=0.4", "mypy>=1.10", "mutmut<4", "pyy
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+# Passing tests' dirs are deleted at session end; a killed run otherwise leaves them for 3 days.
+tmp_path_retention_policy = "failed"
+tmp_path_retention_count = 1
 # A test that never returns fails after this many seconds instead of stalling the suite.
 timeout = 120
 # Coverage is run explicitly (CI + the `cov` make-style step), NOT wired into addopts,

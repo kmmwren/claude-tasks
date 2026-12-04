@@ -1,5 +1,7 @@
 import pathlib
+import shutil
 import sys
+import tempfile
 
 import pytest
 
@@ -17,10 +19,25 @@ def _unlatched_capacity():
     headless.reset_capacity()
 
 
+@pytest.fixture(scope="session")
+def _ambient_root(tmp_path_factory):
+    return tmp_path_factory.mktemp("ambient")
+
+
+@pytest.fixture
+def _ambient_dir(_ambient_root):
+    """Kept off tmp_path, which tests own; removed on teardown so a run holds one dir, not thousands."""
+    path = pathlib.Path(tempfile.mkdtemp(dir=_ambient_root))
+    (path / "pick-state").mkdir()
+    (path / "snapshot-cache").mkdir()
+    yield path
+    shutil.rmtree(path, ignore_errors=True)
+
+
 @pytest.fixture(autouse=True)
-def _isolated_pick_state(tmp_path_factory, monkeypatch):
+def _isolated_pick_state(_ambient_dir, monkeypatch):
     """Transition and bump log picks; keep every test's log out of the real ~/.claude-tasks."""
-    monkeypatch.setenv("CLAUDE_TASKS_STATE", str(tmp_path_factory.mktemp("pick-state")))
+    monkeypatch.setenv("CLAUDE_TASKS_STATE", str(_ambient_dir / "pick-state"))
 
 
 @pytest.fixture(autouse=True)
@@ -34,19 +51,19 @@ def _no_ambient_launcher(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _isolated_snapshot_cache(tmp_path_factory, monkeypatch):
+def _isolated_snapshot_cache(_ambient_dir, monkeypatch):
     """Queues are read through a snapshot cache; no test may fill or read the real one."""
     from queue_snapshot import CACHE_ENV
 
-    monkeypatch.setenv(CACHE_ENV, str(tmp_path_factory.mktemp("snapshot-cache")))
+    monkeypatch.setenv(CACHE_ENV, str(_ambient_dir / "snapshot-cache"))
 
 
 @pytest.fixture(autouse=True)
-def _no_ambient_router(tmp_path_factory, monkeypatch):
+def _no_ambient_router(_ambient_dir, monkeypatch):
     """The real router scores the whole live queue; a test that wants one names it through the env."""
     from triage_route import ROUTER_ENV
 
-    monkeypatch.setenv(ROUTER_ENV, str(tmp_path_factory.mktemp("no-router") / "router.py"))
+    monkeypatch.setenv(ROUTER_ENV, str(_ambient_dir / "no-router" / "router.py"))
 
 
 @pytest.fixture(autouse=True)
