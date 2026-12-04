@@ -19,6 +19,7 @@ Stdlib only.
 
 import dataclasses
 import enum
+import functools
 import json
 import os
 import pathlib
@@ -162,6 +163,26 @@ class RouterCli:
             spawn_detached(launch, ["land"], "router land", ROUTER_LOG, self.script.parent)
         except OSError as err:
             _unrouted(f"router land did not start: {err}")
+
+
+@dataclasses.dataclass(frozen=True)
+class PlanOnce:
+    """A router that plans once per run: routing before promotion and the decisions after it read one plan."""
+
+    inner: Router
+
+    @functools.cached_property
+    def _plan(self) -> RouterPlan | None:
+        return self.inner.plan()
+
+    def plan(self) -> RouterPlan | None:
+        return self._plan
+
+    def apply(self, project: str, ids: Sequence[str]) -> bool:
+        return self.inner.apply(project, ids)
+
+    def land(self) -> None:
+        self.inner.land()
 
 
 def _unrouted(why: str) -> None:

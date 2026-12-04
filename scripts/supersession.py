@@ -83,13 +83,16 @@ class Successors:
     def resolve(
         cls, brief_id: str, successor_ids: list[str], find: Callable[[str], pathlib.Path | None]
     ) -> "Successors":
-        """Locate each successor; a missing, finished or self-referencing one cannot carry the work."""
+        """Locate each successor; a missing or self-referencing one cannot carry the work.
+
+        A finished successor can: it is where a repeated brief's work was done.
+        """
         paths = []
         for sid in dict.fromkeys(successor_ids):
             path = find(sid)
-            if sid == brief_id or path is None or path.parent.name == "done":
+            if sid == brief_id or path is None:
                 raise ValueError(
-                    f"successor {sid!r} must be an existing brief outside done/ (and not "
+                    f"successor {sid!r} must be an existing brief (and not "
                     f"{brief_id!r} itself); {brief_id!r} was NOT moved"
                 )
             paths.append(path)

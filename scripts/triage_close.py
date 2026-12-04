@@ -68,6 +68,12 @@ class Move:
     reason: Reason
     detail: str
     survivor: str = ""
+    survivor_folder: str = ""
+
+    @property
+    def merges(self) -> bool:
+        """Whether the body goes into a survivor first; a finished survivor already holds the work."""
+        return bool(self.survivor) and self.survivor_folder != DONE
 
     @property
     def fields(self) -> dict[str, str]:
@@ -377,8 +383,8 @@ def _settle(move: Move, root: pathlib.Path, today: str, states: PrStates) -> Att
     """Merge a duplicate into its survivor, then close it; the attempt records how far it got."""
     merged = False
     try:
-        merged = bool(move.survivor) and _merge_into_survivor(move, root, today, states)
-        if move.survivor and not merged:
+        merged = move.merges and _merge_into_survivor(move, root, today, states)
+        if move.merges and not merged:
             return Attempt(move)
         _to_done(move, root, today, states)
     except (UntickedCriteriaError, UncarriedCriteriaError) as err:

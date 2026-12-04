@@ -84,7 +84,15 @@ from triage_promote import (
     rewrite,
 )
 from triage_questions import Poster, store_poster, unposted
-from triage_route import Decision, Router, RouterCli, routes_by_project, routes_plan
+from triage_quality import Finding, Quality, recheck
+from triage_route import (
+    Decision,
+    PlanOnce,
+    Router,
+    RouterCli,
+    routes_by_project,
+    routes_plan,
+)
 from triage_runs import record_run
 from triage_sources import LiveSources
 from triage_unchecked import clear_checked, load_unchecked, repeat_moves
@@ -108,6 +116,7 @@ class Report:
     questions_asked: int = 0
     questions_posted: int = 0
     answers_folded: int = 0
+    quality_held: dict[str, int] = dataclasses.field(default_factory=dict)
     drop_questions: list[DropAsk] = dataclasses.field(default_factory=list)
     search_unsettled: int = 0
     changed_underfoot: int = 0
@@ -187,6 +196,7 @@ class Candidates:
     filed: list[Promotion]
     filled: list[Promotion]
     searched: SearchOutcome
+    folds: list[Move] = dataclasses.field(default_factory=list)
 
     @property
     def waiting(self) -> list[Promotion]:
@@ -207,8 +217,29 @@ def _candidates(opts: Options, report: Report, skip: Collection[str]) -> Candida
         if opts.predict
         else []
     )
-    report.promoted_as_filed, report.promoted_enriched = len(filed), len(filled)
-    return Candidates(filed, filled, _search(opts, report, inbox))
+    return _vet(opts, report, Candidates(filed, filled, _search(opts, report, inbox)))
+
+
+def _vet(opts: Options, report: Report, found: Candidates) -> Candidates:
+    """Keep the candidates with no quality defect, routed first; each held brief stays in the inbox with its reason."""
+    quality = Quality.open(opts.root, opts.router)
+    filed, filled, searched = (
+        quality.vet(p) for p in (found.filed, found.filled, found.searched.promotions)
+    )
+    held = [*filed.held, *filled.held, *searched.held]
+    _log_held(report, held)
+    report.promoted_as_filed, report.promoted_enriched = len(filed.passed), len(filled.passed)
+    report.promoted_searched = len(searched.passed)
+    outcome = dataclasses.replace(found.searched, promotions=searched.passed)
+    return Candidates(
+        filed.passed, filled.passed, outcome, [*filed.folds, *filled.folds, *searched.folds]
+    )
+
+
+def _log_held(report: Report, held: Sequence[Finding]) -> None:
+    report.quality_held = dict(collections.Counter(str(f.defect) for f in held))
+    for f in held:
+        print(f"triage: {f.brief.id}: held in inbox ({f.defect}): {f.detail}", file=sys.stderr)
 
 
 def _search(opts: Options, report: Report, inbox: Sequence[InboxBrief]) -> SearchOutcome:
@@ -348,6 +379,7 @@ class Standing:
     written: list[str]
     routable: list[InboxBrief]
     ready_repeats: Mapping[str, str]
+    folds: list[Move] = dataclasses.field(default_factory=list)
 
 
 def _ask_drops(opts: Options, report: Report, standing: Standing) -> tuple[list[str], set[str]]:
@@ -409,6 +441,7 @@ def _classify_and_promote(
         [*promoted, *stamped, *parked],
         routable,
         ready_repeats,
+        found.folds,
     )
 
 
@@ -498,6 +531,14 @@ def _alert_and_commit(
     )
 
 
+def _unique(moves: Sequence[Move]) -> list[Move]:
+    """One move per brief, the first planned: two rules may both fold the same repeat."""
+    first: dict[str, Move] = {}
+    for m in moves:
+        first.setdefault(m.brief_id, m)
+    return list(first.values())
+
+
 def run(opts: Options) -> Report:
     log = opts.log or ClassLog(opts.root)
     report = Report(_count(opts.root, "inbox"), _count(opts.root, "ready"))
@@ -514,7 +555,7 @@ def run(opts: Options) -> Report:
     dupe_moves = verdict_moves(standing.verdicts, standing.inbox, standing.dupes)
     unchecked = load_unchecked(opts.root)
     ready_moves = repeat_moves(unchecked, standing.ready_repeats, {m.brief_id for m in finished})
-    planned = [*finished, *dupe_moves, *ready_moves]
+    planned = _unique([*finished, *dupe_moves, *ready_moves, *standing.folds])
     applied = _close(opts, report, planned)
     touched += applied.touched
     touched += _check_ready(opts, report, planned)
@@ -562,7 +603,7 @@ def _add_mode(ap: argparse.ArgumentParser) -> None:
 
 def _parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="Collapse, promote and close inbox briefs.")
-    ap.add_argument("command", choices=["promote", "reopen"])
+    ap.add_argument("command", choices=["promote", "reopen", "recheck"])
     ap.add_argument("brief_id", nargs="?", help="the brief `reopen` puts back")
     ap.add_argument("--root", type=pathlib.Path)
     _add_mode(ap)
@@ -595,6 +636,27 @@ def _llm_calls(args: argparse.Namespace, root: pathlib.Path) -> LlmCalls:
     )
 
 
+def _planning(router: Router | None) -> Router | None:
+    return PlanOnce(router) if router else None
+
+
+def _recheck(opts: Options) -> None:
+    """Re-judge the briefs already in ready/; with `--apply` fold the repeats, which is the one defect it settles."""
+    found = recheck(opts.root, opts.router)
+    print(found.text())
+    if not opts.apply:
+        return
+    selected, _ = capped(found.folds, opts.rules.max_moves)
+    applied = settle_moves(selected, opts.root, opts.today, opts.states)
+    sync_commit(
+        f"triage: recheck folds {len(applied.landed)} repeated ready briefs",
+        opts.root,
+        ids=sorted(set(applied.touched)),
+        paths=[MOVE_LOG] if applied.landed else [],
+    )
+    print(f"folded {len(applied.landed)} of {len(found.folds)} repeats")
+
+
 def _options(args: argparse.Namespace, root: pathlib.Path) -> Options:
     states = PrStates()
     today = datetime.date.today().isoformat()
@@ -611,7 +673,7 @@ def _options(args: argparse.Namespace, root: pathlib.Path) -> Options:
         rules=CloseRules.load(root),
         states=states,
         notify=session_alert_notifier(),
-        router=RouterCli.configured(),
+        router=_planning(RouterCli.configured()),
         ask=store_poster(),
     )
 
@@ -634,6 +696,8 @@ def main(argv: list[str] | None = None) -> None:
         return _reopen(ap, args.brief_id, root)
     reset_capacity()  # a latch lasts the process, so queues run in it share one
     opts = _options(args, root)
+    if args.command == "recheck":
+        return _recheck(opts)
     report = run(opts)
     _tally(report)
     if args.dry_run:
