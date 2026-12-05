@@ -161,6 +161,20 @@ def test_the_subprocess_runner_returns_the_exit_status_and_124_on_a_timeout():
     )
 
 
+def test_a_step_starts_inside_the_queue_its_env_names_whatever_the_callers_cwd(
+    tmp_path, monkeypatch
+):
+    queue, other = tmp_path / "queue", tmp_path / "other"
+    queue.mkdir()
+    other.mkdir()
+    monkeypatch.chdir(other)
+    out = tmp_path / "cwd.txt"
+    code = f"import os; open({str(out)!r}, 'w').write(os.getcwd())"
+    env = {**os.environ, "CLAUDE_TASKS_DIR": str(queue)}
+    assert hy.subprocess_runner([sys.executable, "-c", code], env, 30) == 0
+    assert pathlib.Path(out.read_text()).resolve() == queue.resolve()
+
+
 def test_the_clock_is_utc():
     assert hy.utc_now().utcoffset() == dt.timedelta(0)
 

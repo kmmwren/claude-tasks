@@ -24,7 +24,7 @@ import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
 
-from _paths import warn
+from _paths import ENV_VAR, warn
 from claim import Claim, Lease, Outcome
 from gh_auth import with_github_token
 from hygiene_lease import HygieneLeaser
@@ -153,8 +153,11 @@ def _kill_group(proc: "subprocess.Popen[bytes]") -> None:
 
 
 def subprocess_runner(argv: Sequence[str], env: Mapping[str, str], timeout: float) -> int:
-    """Run a step in its own session, so a timeout (or an interrupt) takes its children down with it."""
-    proc = subprocess.Popen(argv, env=dict(env), start_new_session=True)
+    """Run a step in its own session, so a timeout (or an interrupt) takes its children down with it.
+
+    The step starts inside the queue it acts on: a cwd inside another queue would outrank the env var.
+    """
+    proc = subprocess.Popen(argv, env=dict(env), cwd=env.get(ENV_VAR), start_new_session=True)
     try:
         return proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired:

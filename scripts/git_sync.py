@@ -31,6 +31,7 @@ from _default_branch import default_branch  # noqa: E402
 from _log_conflict import Rebase  # noqa: E402
 from _paths import is_brief, resolve_root, warn  # noqa: E402
 from _push_state import PushState  # noqa: E402
+from _queue_scope import elsewhere_warnings, pending_count, pending_line  # noqa: E402
 from _tree_state import TreeState  # noqa: E402
 from done_guard import DoneBackstop, scope_of  # noqa: E402
 from hooks_path import ensure as ensure_hooks_path  # noqa: E402
@@ -798,7 +799,13 @@ def main(argv: list[str] | None = None) -> None:
     if not argv or argv[0].startswith("-"):
         print(USAGE, file=sys.stderr)
         sys.exit(0 if argv and argv[0] in ("-h", "--help") else 1)
-    sync_commit(argv[0], ids=[brief_id_for(arg) for arg in argv[1:]])
+    ids = [brief_id_for(arg) for arg in argv[1:]]
+    root = resolve_root()
+    pending = pending_count(root)
+    sync_commit(argv[0], ids=ids)
+    print(pending_line(root, pending))
+    for line in elsewhere_warnings(root):
+        warn(line)
 
 
 if __name__ == "__main__":

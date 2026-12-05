@@ -56,9 +56,10 @@ a *view*, regenerated from the briefs; the briefs are the source of truth.
 Scripts live in the plugin, but operate on the user's queue, which is elsewhere. The queue
 root is resolved in this order (the same "walk up for a marker" trick git uses):
 
-1. `$CLAUDE_TASKS_DIR` environment variable, if set.
-2. The nearest ancestor directory containing a `.tasks/` queue (project-scoped queues).
-3. `~/tasks` (the global default).
+1. The queue the cwd is or sits inside (the nearest directory with a `tasks.toml`), so a command run from a queue acts on it even when a shell-wide `$CLAUDE_TASKS_DIR` names another.
+2. `$CLAUDE_TASKS_DIR` environment variable, if set.
+3. The nearest ancestor directory containing a `.tasks/` queue (project-scoped queues).
+4. `~/tasks` (the global default).
 
 A resolved root must be an *initialised* queue (contains `tasks.toml`); if not, the scripts
 fail with a clear message pointing to `/tasks-init`. This gives two modes for free: a global
