@@ -6,6 +6,8 @@ The scripts ship inside the plugin, but the queue is the user's own data living
 somewhere else entirely. So "where is the queue?" can't be `__file__.parent.parent`
 any more (that points at the plugin). It is resolved, in order:
 
+  0. The queue the cwd is, or sits inside: a command run from a queue acts on that queue, whatever
+     a shell-wide $CLAUDE_TASKS_DIR says.
   1. $CLAUDE_TASKS_DIR — an explicit override (a global personal queue).
   2. The queue bound to this Claude Code session ($CLAUDE_CODE_SESSION_ID), registered
      as <id>.toml in $CLAUDE_TASKS_SESSIONS (default ~/.claude-tasks/sessions), so a
@@ -83,19 +85,27 @@ def strip_comment(value: str) -> str:
     return quoted.group(2) if quoted else _COMMENT.sub("", value).strip()
 
 
+def enclosing_queue(path: str | os.PathLike[str]) -> pathlib.Path | None:
+    """The nearest initialised queue that is `path` or holds it, or None outside every queue."""
+    start = pathlib.Path(path)
+    return next((p for p in (start, *start.parents) if is_queue(p)), None)
+
+
 def resolve_root(
     env: Mapping[str, str] | None = None,
     cwd: str | os.PathLike[str] | None = None,
 ) -> pathlib.Path:
     """Return the queue root per the documented precedence. Pure given its inputs."""
     env = os.environ if env is None else env
+    cwd = pathlib.Path.cwd() if cwd is None else pathlib.Path(cwd)
+    if (inside := enclosing_queue(cwd)) is not None:
+        return inside
     override = env.get(ENV_VAR)
     if override:
         return pathlib.Path(override).expanduser()
     bound = session_root(env)
     if bound is not None:
         return bound
-    cwd = pathlib.Path.cwd() if cwd is None else pathlib.Path(cwd)
     for parent in (cwd, *cwd.parents):
         candidate = parent / PROJECT_MARKER
         if candidate.is_dir():

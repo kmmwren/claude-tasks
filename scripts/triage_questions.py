@@ -70,13 +70,15 @@ def store_poster(script: pathlib.Path = STORE_SCRIPT) -> Poster:
 
     def post(brief: InboxBrief, question: str) -> str | None:
         if not script.exists():
-            return _warn(f"{script} is absent")
+            _warn(f"{script} is absent")
+            return None
         context = f"Inbox brief `{brief.id}`: {brief.title}"
         try:
             posted = _store(script).post(ASKER, brief.title, question, context=context)
         except (Exception, SystemExit) as err:  # a broken store never loses the question
-            return _warn(f"{script.name} failed: {err}")
-        return QUESTION_PREFIX + posted.id
+            _warn(f"{script.name} failed: {err}")
+            return None
+        return QUESTION_PREFIX + str(posted.id)
 
     return post
 

@@ -4,7 +4,14 @@ import pytest
 import triage
 from git_sync import SyncResult
 from triage_brief import NOTES, InboxBrief
-from triage_questions import Asked, State, question_blockers, store_poster, with_blockers
+from triage_questions import (
+    Asked,
+    State,
+    question_blockers,
+    question_store,
+    store_poster,
+    with_blockers,
+)
 from triage_questions import _store as load_store
 
 from tests.queue_helpers import inbox_text, make_inbox
@@ -168,3 +175,10 @@ def test_a_default_that_stood_is_not_her_answer_and_fills_nothing(tmp_path, monk
     _tick(root, monkeypatch)
     assert not (root / "ready" / "parent.md").exists()
     assert "## Goal\n\n# TODO" in (root / "inbox" / "parent.md").read_text()
+
+
+def test_question_store_loads_the_module_at_the_script_it_is_given(tmp_path):
+    script = tmp_path / "questions_store.py"
+    script.write_text("MARK = 'loaded'\n")
+
+    assert question_store(script).MARK == "loaded"

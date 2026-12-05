@@ -23,9 +23,10 @@ from class_log import BriefClass, Verdict
 from config import load_config
 from deps import fm
 from done_guard import UntickedCriteriaError
+from exit_basis import CLOSED_EVIDENCE, CLOSED_REASON
 from readiness import EXECUTION_LOG
 from supersession import UncarriedCriteriaError
-from transition import CLOSED_EVIDENCE, CLOSED_REASON, _append_log, find_brief, move_brief
+from transition import _append_log, find_brief, move_brief
 from triage_brief import InboxBrief
 from triage_evidence import PrStates, closing_evidence
 from triage_questions import BLOCKERS

@@ -355,10 +355,15 @@ briefs — the briefs are the source of truth.
 The scripts ship in the plugin; your queue is your data, elsewhere. The root is resolved
 in order:
 
-1. `$CLAUDE_TASKS_DIR`, if set — a global personal queue.
-2. The nearest ancestor `.tasks/` directory (walk up, like git's `.git`) — project-scoped
+1. The queue the current directory is, or sits inside (the nearest `tasks.toml`) — a command run
+   from a queue acts on that queue.
+2. `$CLAUDE_TASKS_DIR`, if set — a global personal queue.
+3. The nearest ancestor `.tasks/` directory (walk up, like git's `.git`) — project-scoped
    queues you can check into a repo.
-3. `~/tasks` — the default.
+4. `~/tasks` — the default.
+
+`git_sync.py` prints the root it used and `nothing to commit` when it found nothing, and warns when
+another queue in the same repo holds uncommitted changes.
 
 ## Project facts
 

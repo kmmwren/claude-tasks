@@ -108,7 +108,7 @@ class PrMerged(WaitEvent):
 
     def names(self, source: str) -> bool:
         m = GH_ISSUE.fullmatch(source)
-        return bool(m) and self._is(m[1], m[2])
+        return m is not None and self._is(m[1], m[2])
 
 
 @dataclasses.dataclass(frozen=True)

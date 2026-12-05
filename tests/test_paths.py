@@ -217,3 +217,36 @@ def test_warn_is_one_stderr_line_with_a_prefix_a_caller_can_change(capsys):
 )
 def test_is_brief_needs_both_a_markdown_file_and_a_state_directory(path, expected):
     assert _paths.is_brief(path) is expected
+
+
+def _queue_at(path):
+    path.mkdir(parents=True)
+    (path / _paths.CONFIG_FILE).write_text("name = 'q'\n")
+    return path
+
+
+def test_cwd_that_is_a_nested_queue_wins_over_the_env_var_and_the_repo_level_queue(tmp_path):
+    _queue_at(tmp_path / ".tasks")
+    nested = _queue_at(tmp_path / "x" / ".tasks")
+    elsewhere = _queue_at(tmp_path / "elsewhere")
+    assert _paths.resolve_root(env={_paths.ENV_VAR: str(elsewhere)}, cwd=nested) == nested
+    assert _paths.resolve_root(env={}, cwd=nested) == nested
+
+
+def test_cwd_inside_a_queue_resolves_that_queue(tmp_path):
+    queue = _queue_at(tmp_path / "personal")
+    (queue / "ready").mkdir()
+    elsewhere = _queue_at(tmp_path / "elsewhere")
+    root = _paths.resolve_root(env={_paths.ENV_VAR: str(elsewhere)}, cwd=queue / "ready")
+    assert root == queue
+
+
+def test_cwd_in_an_uninitialised_tasks_dir_does_not_override_the_env_var(tmp_path):
+    (tmp_path / _paths.PROJECT_MARKER).mkdir()
+    elsewhere = _queue_at(tmp_path / "elsewhere")
+    root = _paths.resolve_root(env={_paths.ENV_VAR: str(elsewhere)}, cwd=tmp_path)
+    assert root == elsewhere
+
+
+def test_enclosing_queue_is_none_outside_every_queue(tmp_path):
+    assert _paths.enclosing_queue(tmp_path) is None

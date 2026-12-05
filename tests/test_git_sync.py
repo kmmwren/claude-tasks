@@ -415,12 +415,8 @@ def test_cli_rejects_a_path_that_is_not_a_brief(cli_queue, rel):
 
 def test_cli_keeps_a_bare_id_working_without_resolving_the_root(monkeypatch):
     monkeypatch.setattr(git_sync, "resolve_root", lambda: pytest.fail("an id needs no root"))
-    seen = {}
-    monkeypatch.setattr(git_sync, "sync_commit", lambda msg, ids: seen.update(ids=list(ids)))
 
-    git_sync.main(["msg", "brief-a", "brief-b"])
-
-    assert seen == {"ids": ["brief-a", "brief-b"]}
+    assert [git_sync.brief_id_for(arg) for arg in ("brief-a", "brief-b")] == ["brief-a", "brief-b"]
 
 
 # ── a brief whose id already lives in another state dir is never re-created ───

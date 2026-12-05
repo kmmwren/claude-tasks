@@ -21,10 +21,10 @@ import subprocess
 from collections.abc import Callable, Iterable
 
 from deps import fm
-from exit_basis import PARKED_REASON
+from exit_basis import CLOSED_EVIDENCE, PARKED_REASON
 from readiness import section
 from transition import find_brief
-from triage_close import CLOSED_EVIDENCE, MOVE_LOG
+from triage_close import MOVE_LOG
 from triage_enrich import DECISION_LABEL
 from triage_sources import GH_ISSUE, checkable_cited, cites_brief, is_auth_failure
 
