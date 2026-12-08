@@ -28,8 +28,8 @@ from collections.abc import Callable, Sequence
 
 from _concurrency import atomic_write, require_lock
 from _paths import require_queue, resolve_root
+from criteria import SECTION
 from deps import declares_dependencies, fm
-from done_guard import SECTION
 from exit_audit_checks import (
     EXCERPT_CHARS,
     Check,

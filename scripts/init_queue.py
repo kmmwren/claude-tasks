@@ -68,7 +68,7 @@ clears: # OPTIONAL fleet-blocker id (or [ids]) this brief clears; while its reco
 milestone: # OPTIONAL milestone id; the only place membership is stored (project.toml `briefs` lists are ignored). Checked against the milestones file if tasks.toml sets `milestones`.
 related: [] # list of brief ids
 requirements: [] # OPTIONAL requirement ids from requirements.md this brief covers, e.g. [APP-R001].
-requires-repo: # OPTIONAL repo slug, when the brief needs a repo other than this one.
+requires-repo: # OPTIONAL repo slug, when the brief needs a repo other than this one; found under tasks.toml `[vendor_evidence] repo_roots` to check an "error test" is not a dbt warning.
 requires-local: # OPTIONAL true, when the brief needs files only on a local machine.
 closed_reason: # SET BY inbox-triage when it moves the brief to done/: duplicate | evidence | wont-do (her answered drop). `triage.py reopen <id>` clears it.
 duplicate_of: # SET BY inbox-triage on a duplicate: the id of the brief it was merged into.
@@ -85,6 +85,7 @@ reopened: # SET BY `triage.py reopen`: the date the owner put the brief back. Tr
 
 ## Success criteria
 <!-- Bulleted, concrete, checkable. Use - [ ] so the board shows progress. -->
+<!-- Criteria that depend on vendor data (vendor records, or the datasets the queue names in tasks.toml [vendor_evidence]) need a "Real tenant:" line: per-vendor linked/total from a query on real data, e.g. acme 812/828, globex 40/52 (never a CI job); the brief cannot close done without it. -->
 
 ## Constraints
 <!-- What must the agent NOT do? Budget, scope, dependencies, style. -->
@@ -116,6 +117,12 @@ timezone = "UTC"
 # active|cleared|unverified, ...). A brief whose `clears:` names an active or unverified
 # blocker ranks first. Unset, the feature is off. Relative paths resolve beside the queue.
 # fleet_blockers_dir = "fleet-blockers"
+
+# OPTIONAL. Tunes the done-guard for briefs resting on vendor data; all keys are lists of strings.
+# [vendor_evidence]
+# data_patterns = ['acme_feed_[a-z]+']      # regexes marking a criterion as vendor data, beside the generic phrases
+# computed_patterns = ['acme_derived_[a-z]+']  # regexes for datasets the queue derives itself, struck out first
+# repo_roots = ["~/src"]                    # where a brief's `requires-repo:` is checked out (relative: beside the queue)
 """
 MILESTONES_OFF = '# milestones = "docs/milestones.toml"'
 

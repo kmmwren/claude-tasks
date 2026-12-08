@@ -18,12 +18,12 @@ from dataclasses import dataclass
 from typing import ClassVar
 
 from _concurrency import atomic_write
+from criteria import SECTION, criteria_lines
 from deps import fm
-from exit_basis import PARKED_REASON, has_closing_basis, is_closed_question
+from exit_basis import PARKED_REASON, claims_no_completion, has_closing_basis
+from vendor_evidence import closing_problems
 
-UNTICKED = re.compile(r"^\s*- \[ \].*$", re.M)
-CRITERION = re.compile(r"^\s*- \[[ xX]\]", re.M)
-SECTION = re.compile(r"^## Success criteria\n(.*?)(?=^## |\Z)", re.M | re.S)
+UNTICKED = re.compile(r"^\s*- \[ \]")
 OPEN_BOX = re.compile(r"^(\s*- )\[ \](.*)$", re.M)
 STATUS_LINE = re.compile(r"(?m)^status:.*$")
 OPEN_FOLDERS = ("inbox", "ready", "in-progress", "blocked", "parked")
@@ -41,6 +41,15 @@ class UntickedCriteriaError(ValueError):
         )
 
 
+class VendorEvidenceError(ValueError):
+    """A brief resting on vendor data is not done without real-tenant counts, or while its error test only warns."""
+
+    def __init__(self, brief_id: str, problems: list[str]):
+        self.problems = problems
+        listing = "\n".join(f"  {p}" for p in problems)
+        super().__init__(f"{brief_id!r} lacks vendor evidence; not moved to done:\n{listing}")
+
+
 class NoClosingBasisError(ValueError):
     """A brief with no criteria to tick and no stated reason has nothing that shows why it is done."""
 
@@ -54,14 +63,12 @@ class NoClosingBasisError(ValueError):
 
 def criteria_count(text: str) -> int:
     """How many `- [ ]` or `- [x]` lines the Success criteria section holds; 0 without the section."""
-    section = SECTION.search(text)
-    return len(CRITERION.findall(section.group(1))) if section else 0
+    return len(criteria_lines(text))
 
 
 def unticked_criteria(text: str) -> list[str]:
     """The unticked `- [ ]` lines in the brief's Success criteria section, in order."""
-    section = SECTION.search(text)
-    return UNTICKED.findall(section.group(1)) if section else []
+    return [line for line in criteria_lines(text) if UNTICKED.match(line)]
 
 
 def settle_criteria(text: str, note: str, only: Callable[[str], bool] | None = None) -> str:
@@ -96,6 +103,10 @@ CLOSE_FIX = (
     "Close it with `transition.py move <id> done --settle-with <evidence>`, `--superseded-by <id>` "
     "or `--wont-do <reason>`."
 )
+VENDOR_FIX = (
+    "Tick a `Real tenant:` criterion with `<vendor> <linked>/<total>` counts from a query on real data, "
+    "set the named dbt test to severity error, or close it with --wont-do or --superseded-by."
+)
 PARK_FIX = (
     "Park it with `transition.py move <id> parked --reason <why> --revisit YYYY-MM-DD`, or file it "
     "with `add_task.py --status parked --reason <why> --revisit YYYY-MM-DD`."
@@ -118,41 +129,55 @@ class ExitRule(ABC):
     fallback: ClassVar[str]
 
     @abstractmethod
-    def refusal(self, text: str) -> Refusal | None:
-        """None when the brief may stay, else why it may not."""
+    def refusal(self, text: str, root: pathlib.Path, path: pathlib.Path) -> Refusal | None:
+        """None when the brief may stay, else why it may not; `root` is its queue and `path` its file, for the vendor checks."""
+
+
+def _vendor_refusal(problems: list[str]) -> Refusal:
+    count = len(problems)
+    return Refusal(
+        f"{count} vendor-evidence problems ({'; '.join(problems)})",
+        f"{count} vendor-evidence problems",
+        VENDOR_FIX,
+    )
+
+
+def _open_refusal(text: str) -> Refusal | None:
+    """The refusal for a brief with open criteria, or none to tick, when no stated basis explains them."""
+    if open_lines := unticked_criteria(text):
+        names = "; ".join(ln.strip().removeprefix("- [ ]").strip() for ln in open_lines)
+        count = len(open_lines)
+        return Refusal(
+            f"{count} success criteria still open ({names})",
+            f"{count} open success criteria",
+            CLOSE_FIX,
+        )
+    if criteria_count(text):
+        return None
+    why = "no success criteria and no closing basis"
+    return Refusal(why, why, CLOSE_FIX)
 
 
 class DoneRule(ExitRule):
     folder = "done"
     fallback = "ready"
 
-    def refusal(self, text: str) -> Refusal | None:
-        # A wont-do, superseded or evidence close explains why its criteria stay unticked.
+    def refusal(self, text: str, root: pathlib.Path, path: pathlib.Path) -> Refusal | None:
         fields = fm(text)
-        if has_closing_basis(fields) or is_closed_question(fields):
+        if claims_no_completion(fields):
             return None
-        if open_lines := unticked_criteria(text):
-            names = "; ".join(ln.strip().removeprefix("- [ ]").strip() for ln in open_lines)
-            count = len(open_lines)
-            return Refusal(
-                f"{count} success criteria still open ({names})",
-                f"{count} open success criteria",
-                CLOSE_FIX,
-            )
-        if not criteria_count(text):
-            return Refusal(
-                "no success criteria and no closing basis",
-                "no success criteria and no closing basis",
-                CLOSE_FIX,
-            )
-        return None
+        # An evidence close claims the work is done, so it owes the vendor evidence too.
+        if problems := closing_problems(text, root, path):
+            return _vendor_refusal(problems)
+        # A close on stated evidence explains why its criteria stay unticked.
+        return None if has_closing_basis(fields) else _open_refusal(text)
 
 
 class ParkedRule(ExitRule):
     folder = "parked"
     fallback = "inbox"
 
-    def refusal(self, text: str) -> Refusal | None:
+    def refusal(self, text: str, root: pathlib.Path, path: pathlib.Path) -> Refusal | None:
         if fm(text).get(PARKED_REASON):
             return None
         return Refusal(f"no {PARKED_REASON}", f"no {PARKED_REASON}", PARK_FIX)
@@ -245,7 +270,10 @@ class DoneBackstop:
     def staged_refusals(self) -> list[Refused]:
         """Each brief the index adds or renames into done/ or parked/ without its basis; the tree is left as it is."""
         found = ((rule, rel) for rule in RULES for rel in sorted(self._staged_in(rule.folder)))
-        checked = ((rule, rel, rule.refusal(self._staged_text(rel))) for rule, rel in found)
+        checked = (
+            (rule, rel, rule.refusal(self._staged_text(rel), self.root, self.root / rel))
+            for rule, rel in found
+        )
         return [Refused(rel, rule, refusal) for rule, rel, refusal in checked if refusal]
 
     def _vacated(self, name: str, rule: ExitRule) -> str:
@@ -260,7 +288,7 @@ class DoneBackstop:
     def _revert(self, rel: str, rule: ExitRule) -> Reverted | None:
         path = self.root / rel
         text = path.read_text()
-        refusal = rule.refusal(text)
+        refusal = rule.refusal(text, self.root, path)
         if refusal is None:
             return None
         reverted = Reverted(path.stem, self._vacated(path.name, rule), rule, refusal)
