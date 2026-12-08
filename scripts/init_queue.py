@@ -117,6 +117,7 @@ timezone = "UTC"
 # blocker ranks first. Unset, the feature is off. Relative paths resolve beside the queue.
 # fleet_blockers_dir = "fleet-blockers"
 """
+MILESTONES_EXAMPLE = '# milestones = "docs/milestones.toml"'
 
 GITIGNORE = """\
 # generated board view
@@ -164,8 +165,10 @@ def init_queue(
     session: SessionLink | None = None,
     env: Mapping[str, str] | None = None,
     prefix: str | None = None,
+    milestones: str | None = None,
 ) -> pathlib.Path:
-    """Scaffold a queue at `root`. Refuses an existing queue unless `force`."""
+    """Scaffold a queue at `root`. Refuses an existing queue unless `force`. `milestones` turns
+    milestones on, naming the file relative to the directory holding the queue."""
     root = pathlib.Path(root).expanduser()
     if is_queue(root) and not force:
         raise SystemExit(
@@ -195,6 +198,8 @@ def init_queue(
     if not register.exists():
         register.write_text(stub(project, chosen))
     config = TASKS_TOML.format(name=project)
+    if milestones:
+        config = config.replace(MILESTONES_EXAMPLE, f"milestones = {json.dumps(milestones)}")
     (root / CONFIG_FILE).write_text(config + (session.toml() if session else ""))
     if session is not None:
         session.bind(root, env)
@@ -211,6 +216,11 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument(
         "--fold-to", default=None, help="queue the open briefs fold into at session end"
     )
+    ap.add_argument(
+        "--milestones",
+        default=None,
+        help="milestones file, relative to the directory holding the queue (default: off)",
+    )
     a = ap.parse_args(argv)
     if bool(a.session) != bool(a.fold_to):
         ap.error("--session and --fold-to go together")
@@ -219,7 +229,14 @@ def main(argv: list[str] | None = None) -> None:
         if a.session
         else None
     )
-    root = init_queue(a.root, name=a.name, force=a.force, session=session, prefix=a.prefix)
+    root = init_queue(
+        a.root,
+        name=a.name,
+        force=a.force,
+        session=session,
+        prefix=a.prefix,
+        milestones=a.milestones,
+    )
     print(f"Initialised task queue at {root}")
 
 

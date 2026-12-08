@@ -81,6 +81,21 @@ def test_config_documents_milestones_but_leaves_them_off(tmp_path):
     assert "milestones" not in config.load_config(root)
 
 
+def test_milestones_turns_them_on_with_the_given_file(tmp_path):
+    import config
+
+    root = init_queue.init_queue(tmp_path / "q", milestones="project.toml")
+    assert config.load_config(root)["milestones"] == "project.toml"
+    assert "# milestones =" not in (root / "tasks.toml").read_text()
+
+
+def test_main_passes_milestones_through(tmp_path):
+    import config
+
+    init_queue.main([str(tmp_path / "q"), "--milestones", "docs/milestones.toml"])
+    assert config.load_config(tmp_path / "q")["milestones"] == "docs/milestones.toml"
+
+
 def _session(tmp_path):
     parent = init_queue.init_queue(tmp_path / "parent")
     return init_queue.SessionLink("s1", parent.resolve()), {
