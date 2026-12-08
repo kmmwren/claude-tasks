@@ -206,3 +206,15 @@ def test_a_decisions_file_of_the_wrong_shape_reads_as_none_decided(tmp_path, sto
     assert decisions.alerted() == set()
     decisions.record([(read(root, "b1"), GENERIC)])
     assert decisions.judged(read(root, "b1"))
+
+
+@pytest.mark.parametrize("bad", ["not json", '{"id": "x"}', "[1]"])
+def test_a_ledger_line_that_cannot_be_read_is_skipped_with_a_warning(tmp_path, capsys, bad):
+    ledger = Ledger(make_queue(tmp_path, "src"))
+    ledger.append([row("a")])
+    with ledger.log.open("a") as fh:
+        fh.write(bad + "\n")
+    ledger.append([row("b")])
+
+    assert [r.id for r in ledger.rows()] == ["a", "b"]
+    assert "skipping routed.jsonl line 2" in capsys.readouterr().err

@@ -133,3 +133,25 @@ def test_the_launch_puts_the_interpreters_bin_first_on_the_path(monkeypatch):
 
 def test_the_launched_script_is_the_plugins_own_route_cli():
     assert triage_route.ROUTE_SCRIPT.name == "route.py" and triage_route.ROUTE_SCRIPT.exists()
+
+
+def test_a_corrupt_ledger_line_is_skipped_and_the_plan_still_routes(tmp_path, capsys):
+    router, _ = _router(tmp_path, ROUTE)
+    (router.root / ".routing").mkdir()
+    (router.root / ".routing" / "routed.jsonl").write_text("{not json\n")
+    write_brief(router.root, "strong", title="cart-api rewrite")
+
+    assert router.plan() == RouterPlan({"strong": "alpha"}, {})
+    assert "skipping routed.jsonl line 1" in capsys.readouterr().err
+
+
+def test_a_queue_that_cannot_be_read_for_planning_warns_and_returns_no_plan(
+    tmp_path, monkeypatch, capsys
+):
+    def unreadable(root):
+        raise OSError("disk gone")
+
+    monkeypatch.setattr(triage_route.Desk, "of", unreadable)
+
+    assert InProcessRouter(tmp_path).plan() is None
+    assert "routing plan failed: disk gone" in capsys.readouterr().err

@@ -119,10 +119,10 @@ class InProcessRouter:
     launch: RouteLaunch = dataclasses.field(default_factory=RouteLaunch)
 
     def plan(self) -> RouterPlan | None:
-        desk = Desk.of(self.root)
-        if not desk.table.takers:
-            return RouterPlan({}, {})
         try:
+            desk = Desk.of(self.root)
+            if not desk.table.takers:
+                return RouterPlan({}, {})
             return RouterPlan.of(plan(desk))
         except OSError as err:
             _unrouted(f"routing plan failed: {err}")

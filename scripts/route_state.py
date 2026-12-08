@@ -14,7 +14,8 @@ import pathlib
 from collections.abc import Iterable, Iterator
 
 from _concurrency import atomic_write, exclusive_lock
-from route_config import RouteTable
+from _paths import warn
+from route_config import PREFIX, RouteTable
 from route_score import Candidate
 from transition import find_brief
 
@@ -110,7 +111,15 @@ class Ledger:
     def rows(self) -> list[RouteRow]:
         if not self.log.exists():
             return []
-        return [RouteRow.of(json.loads(line)) for line in self.log.read_text().splitlines() if line]
+        rows = []
+        for n, line in enumerate(self.log.read_text().splitlines(), 1):
+            if not line:
+                continue
+            try:
+                rows.append(RouteRow.of(json.loads(line)))
+            except (ValueError, KeyError, TypeError) as err:
+                warn(f"skipping {self.log.name} line {n}: {type(err).__name__}: {err}", PREFIX)
+        return rows
 
     def pending(self) -> list[RouteRow]:
         return pending_of(self.rows())
