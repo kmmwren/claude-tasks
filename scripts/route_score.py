@@ -7,57 +7,15 @@ the one that does is weak. A brief strong on the queue's shared terms and on no 
 """
 
 import dataclasses
-import hashlib
-import pathlib
 import re
 from collections.abc import Iterable
 
-from deps import fm
 from route_config import Route, unique_terms
+from triage_brief import InboxBrief
 
 TITLE_WEIGHT = 3
 STRONG = 3
 SHARED = "shared"  # scored like a route, but never a destination
-
-
-@dataclasses.dataclass(frozen=True)
-class Candidate:
-    """A brief file read for routing."""
-
-    path: pathlib.Path
-    status: str
-    front: dict[str, str]
-    text: str
-
-    @classmethod
-    def read(cls, path: pathlib.Path) -> "Candidate | None":
-        """None for a brief moved or closed since it was listed: another writer's move is not a failure."""
-        try:
-            text = path.read_text(errors="replace")
-        except FileNotFoundError:
-            return None
-        return cls(path, path.parent.name, fm(text), text)
-
-    @property
-    def id(self) -> str:
-        return self.path.stem
-
-    @property
-    def title(self) -> str:
-        return self.front.get("title", "").strip('"')
-
-    @property
-    def tags(self) -> tuple[str, ...]:
-        raw = self.front.get("tags", "").strip("[]")
-        return tuple(t.strip().strip("'\"") for t in raw.split(",") if t.strip())
-
-    @property
-    def digest(self) -> str:
-        return hashlib.sha256(self.text.encode()).hexdigest()[:16]
-
-    @property
-    def headline(self) -> str:
-        return f"{self.id} {self.title} {' '.join(self.tags)}"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -69,7 +27,7 @@ class Score:
 
 @dataclasses.dataclass(frozen=True)
 class Verdict:
-    candidate: Candidate
+    brief: InboxBrief
     scores: tuple[Score, ...]
     shared: Score = Score(SHARED, 0, ())
 
@@ -99,21 +57,19 @@ def _hit(term: str, text: str) -> bool:
     return re.search(rf"(?<!\w){re.escape(term)}(?!\w)", text, re.I) is not None
 
 
-def _weight(term: str, candidate: Candidate) -> int:
+def _weight(term: str, brief: InboxBrief) -> int:
     """The headline carries the file name, which a brief with no `id:` line does not repeat in its text."""
-    if _hit(term, candidate.headline):
+    if _hit(term, brief.headline):
         return TITLE_WEIGHT
-    return 1 if _hit(term, candidate.text) else 0
+    return 1 if _hit(term, brief.text) else 0
 
 
-def weigh(candidate: Candidate, slug: str, words: Iterable[str]) -> Score:
-    found = [(t, w) for t in words if (w := _weight(t, candidate))]
+def weigh(brief: InboxBrief, slug: str, words: Iterable[str]) -> Score:
+    found = [(t, w) for t in words if (w := _weight(t, brief))]
     return Score(slug, sum(w for _, w in found), tuple(t for t, _ in found))
 
 
-def verdict_of(
-    candidate: Candidate, routes: Iterable[Route], shared_terms: Iterable[str]
-) -> Verdict:
+def verdict_of(brief: InboxBrief, routes: Iterable[Route], shared_terms: Iterable[str]) -> Verdict:
     """The brief scored against every route and the queue's shared terms."""
-    scores = tuple(weigh(candidate, r.project, r.words) for r in routes)
-    return Verdict(candidate, scores, weigh(candidate, SHARED, unique_terms(shared_terms)))
+    scores = tuple(weigh(brief, r.project, r.words) for r in routes)
+    return Verdict(brief, scores, weigh(brief, SHARED, unique_terms(shared_terms)))

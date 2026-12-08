@@ -12,18 +12,22 @@ import pathlib
 from typing import Any
 
 from _paths import TASK_DIRS
-from route_score import Candidate, Verdict, verdict_of
+from deps import read_briefs
+from route_score import Verdict, verdict_of
 from route_state import Desk
+from triage_brief import InboxBrief
 
 PLANNED = tuple(d for d in TASK_DIRS if d != "in-progress" and d != "done")  # live work never moves
 
 
-def candidates(root: pathlib.Path) -> list[Candidate]:
-    paths = sorted(p for status in PLANNED for p in (root / status).glob("*.md"))
-    return [c for p in paths if (c := Candidate.read(p)) is not None]
+def candidates(root: pathlib.Path) -> list[InboxBrief]:
+    found = [
+        InboxBrief(path, text) for status in PLANNED for path, text in read_briefs(root / status)
+    ]
+    return sorted(found, key=lambda brief: brief.path)
 
 
-def routable(desk: Desk) -> list[Candidate]:
+def routable(desk: Desk) -> list[InboxBrief]:
     """A brief whose copy has not landed stays in place but is never routed twice."""
     flying = {r.id for r in desk.ledger.pending()}
     return [c for c in candidates(desk.root) if c.id not in flying]
@@ -40,7 +44,7 @@ class Plan:
         return {
             "moves": [self._row(v, v.move_to, desk) for v in self.moves],
             "ambiguous": [self._row(v, "", desk) for v in self.ambiguous],
-            "shared": [v.candidate.id for v in self.shared],
+            "shared": [v.brief.id for v in self.shared],
             "generic": self.generic,
         }
 
@@ -48,9 +52,9 @@ class Plan:
     def _row(v: Verdict, project: str, desk: Desk) -> dict[str, Any]:
         route = desk.table.find(project)
         return {
-            "id": v.candidate.id,
-            "status": v.candidate.status,
-            "title": v.candidate.title,
+            "id": v.brief.id,
+            "status": v.brief.status,
+            "title": v.brief.title,
             "project": project,
             "queue_mode": route.mode.value if route else "",
             "scores": {

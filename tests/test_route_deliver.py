@@ -16,8 +16,8 @@ from route_deliver import (
     relative_to,
     tagged,
 )
-from route_score import Candidate
 from route_state import RouteRow
+from triage_brief import InboxBrief
 
 from tests.route_helpers import make_queue, published_root_queue, write_brief
 from tests.test_git_sync import committed_files, git
@@ -29,8 +29,8 @@ def route_to(queue: pathlib.Path, **fields) -> Route:
     return Route("shop", queue, **fields)
 
 
-def candidate(root: pathlib.Path, brief_id: str = "b1", **fields) -> Candidate:
-    found = Candidate.read(write_brief(root, brief_id, **fields))
+def inbox_brief(root: pathlib.Path, brief_id: str = "b1", **fields) -> InboxBrief:
+    found = InboxBrief.read(write_brief(root, brief_id, **fields))
     assert found is not None
     return found
 
@@ -58,7 +58,7 @@ def test_paths_are_named_relative_to_the_queue(tmp_path):
 
 
 def test_the_log_line_names_where_the_brief_came_from(tmp_path):
-    found = candidate(make_queue(tmp_path, "src"), "b1", folder="parked")
+    found = inbox_brief(make_queue(tmp_path, "src"), "b1", folder="parked")
 
     assert log_line(found, "shop", TODAY) == (
         f"\n{TODAY}: routed from parked/b1.md into project shop.\n"
@@ -85,7 +85,7 @@ def test_no_milestone_leaves_the_text_alone():
 
 def test_a_copy_lands_in_the_same_folder_of_the_route_queue(tmp_path):
     source, queue = make_queue(tmp_path, "src"), make_queue(tmp_path, "dst")
-    brief = candidate(source, "b1", folder="parked", body="the work")
+    brief = inbox_brief(source, "b1", folder="parked", body="the work")
 
     copy = Copy.of(brief, route_to(queue, milestone="m1"), TODAY)
     copy.write()
@@ -98,7 +98,7 @@ def test_a_copy_lands_in_the_same_folder_of_the_route_queue(tmp_path):
 
 def test_a_copy_never_overwrites_the_projects_own_file(tmp_path):
     source, queue = make_queue(tmp_path, "src"), make_queue(tmp_path, "dst")
-    brief = candidate(source)
+    brief = inbox_brief(source)
     theirs = write_brief(queue, "b1", body="their own work")
 
     with pytest.raises(FileExistsError, match="b1 not moved"):
@@ -109,7 +109,7 @@ def test_a_copy_never_overwrites_the_projects_own_file(tmp_path):
 
 def test_a_copy_made_on_an_earlier_day_still_stands_but_an_edited_one_does_not(tmp_path):
     source, queue = make_queue(tmp_path, "src"), make_queue(tmp_path, "dst")
-    brief = candidate(source)
+    brief = inbox_brief(source)
     Copy.of(brief, route_to(queue), "2026-01-01").write()
     again = Copy.of(brief, route_to(queue), TODAY)
 
@@ -150,7 +150,7 @@ def test_the_route_mode_picks_the_delivery(tmp_path):
 
 def test_a_direct_delivery_commits_and_pushes_a_git_published_queue(tmp_path):
     queue = published_root_queue(tmp_path)
-    brief = candidate(make_queue(tmp_path, "src"), body="ship it")
+    brief = inbox_brief(make_queue(tmp_path, "src"), body="ship it")
     copy = Copy.of(brief, route_to(queue), TODAY)
     copy.write()
 

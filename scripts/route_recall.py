@@ -15,8 +15,8 @@ from route_config import Route
 from route_deliver import delivery_for
 from route_landing import Landing
 from route_plan import PLANNED
-from route_score import Candidate
 from route_state import GENERIC, Desk, Refused, RouteNotCommitted, RouteRow
+from triage_brief import InboxBrief
 
 LOGGED = re.compile(r"\n\n\d{4}-\d{2}-\d{2}: routed from [^\n]* into project [^\n]*\.\n\Z")
 
@@ -114,7 +114,7 @@ class Recall:
                 raise RouteNotCommitted(
                     f"{desk.root} did not commit the recall of {row.id}; nothing changed"
                 )
-        restored = Candidate.read(target)
+        restored = InboxBrief.read(target)
         desk.decisions.record([(restored, GENERIC)] if restored else [])
 
     def withdraw(self, held: str) -> None:

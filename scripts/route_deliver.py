@@ -19,8 +19,8 @@ from collections.abc import Sequence
 import git_sync
 import host_land
 from route_config import Mode, Route
-from route_score import Candidate
 from route_state import RouteRow
+from triage_brief import InboxBrief
 
 STEP_TIMEOUT_S = 600
 
@@ -30,10 +30,8 @@ def relative_to(root: pathlib.Path, paths: Sequence[pathlib.Path]) -> list[str]:
     return [os.path.relpath(p, root) for p in paths]
 
 
-def log_line(candidate: Candidate, project: str, today: str) -> str:
-    return (
-        f"\n{today}: routed from {candidate.status}/{candidate.path.name} into project {project}.\n"
-    )
+def log_line(brief: InboxBrief, project: str, today: str) -> str:
+    return f"\n{today}: routed from {brief.status}/{brief.path.name} into project {project}.\n"
 
 
 def tagged(text: str, milestone: str) -> str:
@@ -62,28 +60,28 @@ def tagged(text: str, milestone: str) -> str:
 class Copy:
     """The copy of one brief at one path of a route's queue."""
 
-    candidate: Candidate
+    brief: InboxBrief
     route: Route
     today: str
     target: pathlib.Path
 
     @classmethod
-    def of(cls, candidate: Candidate, route: Route, today: str) -> "Copy":
+    def of(cls, brief: InboxBrief, route: Route, today: str) -> "Copy":
         """The copy in the folder the brief sits in, under the route's queue."""
-        target = route.queue / candidate.status / candidate.path.name
-        return cls(candidate, route, today, target)
+        target = route.queue / brief.status / brief.path.name
+        return cls(brief, route, today, target)
 
     @property
     def body(self) -> str:
-        return tagged(self.candidate.text, self.route.milestone).rstrip("\n") + "\n"
+        return tagged(self.brief.text, self.route.milestone).rstrip("\n") + "\n"
 
     def _logged(self, today: str) -> str:
-        return log_line(self.candidate, self.route.project, today)
+        return log_line(self.brief, self.route.project, today)
 
     def write(self) -> None:
         """FileExistsError when the target is there, so a copy never overwrites the project's own work."""
         if self.target.exists():
-            raise FileExistsError(f"{self.target} already exists; {self.candidate.id} not moved")
+            raise FileExistsError(f"{self.target} already exists; {self.brief.id} not moved")
         self.target.parent.mkdir(parents=True, exist_ok=True)
         self.target.write_text(self.body + self._logged(self.today))
 
@@ -174,7 +172,7 @@ def materialise(route: Route, rows: Sequence[RouteRow], root: pathlib.Path) -> l
     found = []
     for row in rows:
         target = pathlib.Path(row.to)
-        source = Candidate.read(row.current(root))
+        source = InboxBrief.read(row.current(root))
         if not target.exists() and source is not None:
             Copy(source, route, today, target).write()
         if target.exists():

@@ -26,9 +26,9 @@ from route_apply import APPLY_ERRORS, apply, apply_each, land_routes, settle, se
 from route_judge import judge
 from route_plan import Plan, plan
 from route_recall import recall
-from route_score import Candidate
 from route_state import GENERIC, Desk, Refused, RouteNotCommitted
 from transition import find_brief
+from triage_brief import InboxBrief
 
 Handler = Callable[[Desk, argparse.Namespace], int]
 FAILURES = (*APPLY_ERRORS, RouteNotCommitted)
@@ -45,7 +45,7 @@ def print_json(found: Mapping[str, Any]) -> None:
 def moves_by_project(current: Plan) -> dict[str, list[str]]:
     found: dict[str, list[str]] = {}
     for v in current.moves:
-        found.setdefault(v.move_to, []).append(v.candidate.id)
+        found.setdefault(v.move_to, []).append(v.brief.id)
     return found
 
 
@@ -64,7 +64,7 @@ def run_judge(desk: Desk, current: Plan) -> dict[str, Any]:
 def tick(desk: Desk, use_judge: bool = True) -> dict[str, Any]:
     settle_quietly(desk)
     current = plan(desk)
-    desk.decisions.record([(v.candidate, GENERIC) for v in current.shared])
+    desk.decisions.record([(v.brief, GENERIC) for v in current.shared])
     moves = moves_by_project(current)
     failed = apply_each(desk, moves)
     report: dict[str, Any] = {
@@ -92,7 +92,7 @@ def run_apply(desk: Desk, args: argparse.Namespace) -> int:
 
 def decide(desk: Desk, args: argparse.Namespace) -> int:
     path = find_brief(args.id, desk.root)
-    brief = Candidate.read(path) if path else None
+    brief = InboxBrief.read(path) if path else None
     if brief is None:
         raise Refused(f"no brief {args.id} in {desk.root}")
     if args.verdict != GENERIC and desk.table.find(args.verdict) is None:

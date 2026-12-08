@@ -11,14 +11,13 @@ import re
 import subprocess
 
 import git_sync
+from _concurrency import NETWORK_TIMEOUT
 
 
 def _git(repo: pathlib.Path, *args: str) -> str | None:
     """git's output, or None when it fails or a hung remote outlasts the network timeout."""
     try:
-        done = git_sync._git(
-            repo, *args, capture_output=True, text=True, timeout=git_sync.NETWORK_TIMEOUT
-        )
+        done = git_sync._git(repo, *args, capture_output=True, text=True, timeout=NETWORK_TIMEOUT)
     except subprocess.TimeoutExpired:
         return None
     return done.stdout.strip() if done.returncode == 0 else None

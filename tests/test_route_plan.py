@@ -14,7 +14,7 @@ def desk(tmp_path, *routes, routing="", targets=("checkout", "search")):
 
 
 def ids(verdicts) -> list[str]:
-    return [v.candidate.id for v in verdicts]
+    return [v.brief.id for v in verdicts]
 
 
 def copied(brief_id: str) -> RouteRow:
@@ -65,7 +65,7 @@ def test_a_brief_about_the_shared_terms_stays_and_is_listed(tmp_path):
 def test_a_brief_judged_at_its_current_content_is_left_out(tmp_path):
     d = desk(tmp_path, CHECKOUT)
     path = write_brief(d.root, "fix-cart", title="Fix the cart-api")
-    first = plan(d).moves[0].candidate
+    first = plan(d).moves[0].brief
     d.decisions.record([(first, GENERIC)])
 
     assert plan(d).moves == ()

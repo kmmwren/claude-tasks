@@ -1,7 +1,6 @@
 import json
 
 import pytest
-from route_score import Candidate
 from route_state import (
     ALERTED,
     GENERIC,
@@ -12,6 +11,7 @@ from route_state import (
     RouteRow,
     pending_of,
 )
+from triage_brief import InboxBrief
 
 from tests.route_helpers import make_queue, write_brief
 
@@ -22,8 +22,8 @@ def row(
     return RouteRow(brief_id, f"ready/{brief_id}.md", "checkout", to, date, event)
 
 
-def read(root, brief_id="b1") -> Candidate:
-    found = Candidate.read(root / "ready" / f"{brief_id}.md")
+def read(root, brief_id="b1") -> InboxBrief:
+    found = InboxBrief.read(root / "ready" / f"{brief_id}.md")
     assert found is not None
     return found
 

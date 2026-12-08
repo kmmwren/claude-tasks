@@ -49,7 +49,7 @@ def candidates_of(verdict: Verdict) -> list[str]:
 
 
 def brief_json(verdict: Verdict, desk: Desk) -> dict[str, object]:
-    brief = verdict.candidate
+    brief = verdict.brief
     return {
         "id": brief.id,
         "title": brief.title,
@@ -123,11 +123,11 @@ class Sorted:
         alerted: list[tuple[Verdict, Alert]] = []
         unanswered: list[Verdict] = []
         for v in batch:
-            said = reply.answers.get(v.candidate.id, "").strip()
+            said = reply.answers.get(v.brief.id, "").strip()
             if not said:
                 unanswered.append(v)
             elif said in candidates_of(v):
-                moves.setdefault(said, []).append(v.candidate.id)
+                moves.setdefault(said, []).append(v.brief.id)
             elif said.lower() == GENERIC:
                 generic.append(v)
             else:
@@ -141,7 +141,7 @@ class Sorted:
 
 
 def unplaced(verdict: Verdict, said: str) -> Alert:
-    brief = verdict.candidate
+    brief = verdict.brief
     why = (
         "the judge was unsure"
         if said.lower() == UNSURE
@@ -151,7 +151,7 @@ def unplaced(verdict: Verdict, said: str) -> Alert:
 
 
 def failed_alert(verdict: Verdict, reply: Reply) -> Alert:
-    brief = verdict.candidate
+    brief = verdict.brief
     why = reply.error or "the judge left it out of its answer"
     return Alert(
         brief.id, brief.title, AlertReason.UNPLACED, f"no judgement: {why}; asked again next run"
@@ -195,16 +195,16 @@ def judge_batch(desk: Desk, batch: Sequence[Verdict]) -> tuple[Outcome, list[Ale
     reply = Reply.ask(desk.table.routing.judge, [brief_json(v, desk) for v in batch], desk.root)
     sorted_ = Sorted.of(batch, reply)
     desk.decisions.record(
-        [(v.candidate, GENERIC) for v in sorted_.generic]
-        + [(v.candidate, ALERTED) for v, _ in sorted_.alerted]
+        [(v.brief, GENERIC) for v in sorted_.generic]
+        + [(v.brief, ALERTED) for v, _ in sorted_.alerted]
     )
     failed = apply_each(desk, sorted_.moves)
     placed = tuple(i for ids in sorted_.moves.values() for i in ids if i not in failed)
     outcome = Outcome(
         applied=placed,
-        generic=tuple(v.candidate.id for v in sorted_.generic),
+        generic=tuple(v.brief.id for v in sorted_.generic),
         alerted=tuple(a.brief_id for _, a in sorted_.alerted),
-        deferred=tuple(v.candidate.id for v in sorted_.unanswered),
+        deferred=tuple(v.brief.id for v in sorted_.unanswered),
         apply_failed=failed,
         error=reply.error,
     )

@@ -278,9 +278,9 @@ def test_answers_are_trimmed_and_read_without_regard_to_case(judging):
     sorted_ = Sorted.of(plan(judging.desk).ambiguous, reply)
 
     assert sorted_.moves == {"cart": ("b1",)}
-    assert [v.candidate.id for v in sorted_.generic] == ["b2"]
-    assert [v.candidate.id for v, _ in sorted_.alerted] == ["b3"]
-    assert [v.candidate.id for v in sorted_.unanswered] == ["b4"]
+    assert [v.brief.id for v in sorted_.generic] == ["b2"]
+    assert [v.brief.id for v, _ in sorted_.alerted] == ["b3"]
+    assert [v.brief.id for v in sorted_.unanswered] == ["b4"]
 
 
 def test_a_reply_parses_an_object_of_strings_and_rejects_the_rest():

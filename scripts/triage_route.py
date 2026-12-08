@@ -64,9 +64,9 @@ class RouterPlan:
 
     @classmethod
     def of(cls, found: Plan) -> "RouterPlan":
-        moves = {v.candidate.id: v.move_to for v in found.moves}
+        moves = {v.brief.id: v.move_to for v in found.moves}
         ambiguous = {
-            v.candidate.id: tuple(s.slug for s in v.scores if s.points) for v in found.ambiguous
+            v.brief.id: tuple(s.slug for s in v.scores if s.points) for v in found.ambiguous
         }
         return cls(moves, ambiguous)
 

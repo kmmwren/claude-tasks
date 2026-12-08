@@ -16,8 +16,8 @@ from collections.abc import Iterable, Iterator
 from _concurrency import atomic_write, exclusive_lock
 from _paths import warn
 from route_config import PREFIX, RouteTable
-from route_score import Candidate
 from transition import find_brief
+from triage_brief import InboxBrief
 
 STATE_DIR = ".routing"
 POINTERS = "routed"
@@ -163,11 +163,11 @@ class Decisions:
             return {}
         return {i: d for i, d in stored.items() if isinstance(d, dict)}
 
-    def judged(self, candidate: Candidate) -> bool:
+    def judged(self, brief: InboxBrief) -> bool:
         """True when this exact content was already decided."""
-        return self.load().get(candidate.id, {}).get("digest") == candidate.digest
+        return self.load().get(brief.id, {}).get("digest") == brief.digest
 
-    def record(self, decisions: Iterable[tuple[Candidate, str]]) -> None:
+    def record(self, decisions: Iterable[tuple[InboxBrief, str]]) -> None:
         fresh = {c.id: {"verdict": verdict, "digest": c.digest} for c, verdict in decisions}
         if fresh:
             atomic_write(self.path, json.dumps({**self.load(), **fresh}, indent=1) + "\n")

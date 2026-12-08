@@ -20,7 +20,6 @@ from route_config import Route
 from route_deliver import Copy, delivery_for, materialise, relative_to
 from route_landing import Landing
 from route_plan import routable
-from route_score import Candidate
 from route_state import (
     POINTERS,
     Desk,
@@ -29,6 +28,7 @@ from route_state import (
     RouteNotCommitted,
     RouteRow,
 )
+from triage_brief import InboxBrief
 
 
 class ApplyConflict(FileExistsError):
@@ -57,33 +57,33 @@ def today() -> str:
 class Copies:
     """What copying one batch did: each brief now in the queue, the paths this run wrote, and each that could not."""
 
-    done: list[Candidate] = dataclasses.field(default_factory=list)
+    done: list[InboxBrief] = dataclasses.field(default_factory=list)
     written: list[pathlib.Path] = dataclasses.field(default_factory=list)
     failed: dict[str, str] = dataclasses.field(default_factory=dict)
 
 
-def copy_each(desk: Desk, route: Route, chosen: Sequence[Candidate]) -> Copies:
+def copy_each(desk: Desk, route: Route, chosen: Sequence[InboxBrief]) -> Copies:
     """Copies each brief on its own and records its route at once, so one conflict strands no other copy."""
     result = Copies()
-    for candidate in chosen:
-        copy = Copy.of(candidate, route, today())
+    for brief in chosen:
+        copy = Copy.of(brief, route, today())
         try:
             copy.write()
             result.written.append(copy.target)
         except FileExistsError as err:
             if not copy.stands():
-                result.failed[candidate.id] = str(err)
+                result.failed[brief.id] = str(err)
                 continue
         row = RouteRow(
-            candidate.id,
-            f"{candidate.status}/{candidate.path.name}",
+            brief.id,
+            f"{brief.status}/{brief.path.name}",
             route.project,
             str(copy.target),
             copy.today,
         )
         with desk.ledger.locked():
             desk.ledger.append([row])
-        result.done.append(candidate)
+        result.done.append(brief)
     return result
 
 
