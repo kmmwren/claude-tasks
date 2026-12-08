@@ -3,6 +3,10 @@
 ## Unreleased
 
 ### Fixed
+- **CI's mutation gate runs in minutes, not 70 to 100.** mutmut 3 runs only the tests that reach
+  each mutated function, where mutmut 2 re-ran the whole suite per mutant; its config moves from
+  `setup.cfg` to `[tool.mutmut]` and the job drops its Python 3.12 pin. The test job runs pytest
+  across all cores with pytest-xdist.
 - **A leftover checkout of a wip branch no longer defers every host land.** `host_land` cuts its throwaway
   worktree detached and sets the `wip/tasks-<slug>` upstream on the host, so a stale worktree holding that
   branch neither blocks the push nor moves.
@@ -27,6 +31,10 @@
   a hooksPath that names a live directory, or a hook already in `.git/hooks`, is left alone with a warning.
 
 ### Changed
+- **The resume prompt starts every handed-off item at once.** `resume_prompt.py` prints one fan-out
+  `/claude-tasks:action-task <id> <id> ...` command for the handed-off briefs, so the successor claims and
+  dispatches them in a single message instead of one at a time; a brief id the downstream Stop gate cannot
+  parse is printed as its own single-item command so it cannot break the batch.
 - **The commit backstop enforces the same basis as `move_brief`.** `DoneBackstop` returns, to the folder it
   came from, a brief newly filed in done/ with an open criterion or with no criteria and no `closed_reason:`
   that stands without them (`criteria` does not), and a brief newly filed in parked/ with no `parked_reason:`

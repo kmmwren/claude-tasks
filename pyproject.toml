@@ -5,7 +5,7 @@ description = "A git-backed task queue Claude can capture into, structure, see, 
 requires-python = ">=3.11"
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "pytest-cov>=5", "ruff>=0.4", "mypy>=1.10", "mutmut<4", "pyyaml>=6", "pytest-timeout>=2"]
+dev = ["pytest>=8", "pytest-cov>=5", "ruff>=0.4", "mypy>=1.10", "mutmut>=3.10", "pyyaml>=6", "pytest-timeout>=2", "pytest-xdist>=3.8"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -17,6 +17,17 @@ tmp_path_retention_count = 1
 timeout = 120
 # Coverage is run explicitly (CI + the `cov` make-style step), NOT wired into addopts,
 # so the mutation runner's per-mutant test executions stay fast.
+
+[tool.mutmut]
+# All of scripts/ is copied so imports resolve; only the resolution and config core is mutated.
+# Presentational strings (the board's embedded HTML) are covered by render assertions instead.
+source_paths = ["scripts/"]
+only_mutate = ["scripts/_paths.py", "scripts/config.py"]
+# Tests read these repo-root dirs relative to scripts/ and tests/, so the mutants copy needs them.
+also_copy = ["skills/", "commands/", ".claude-plugin/", "launchd/", "githooks/"]
+# The clean and stats runs execute the whole suite once each; mutmut's xdist plugin spreads them.
+pytest_add_cli_args_clean_run = ["-n", "auto"]
+pytest_add_cli_args_stats_run = ["-n", "auto"]
 
 [tool.ruff]
 line-length = 100

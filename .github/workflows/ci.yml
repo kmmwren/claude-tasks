@@ -13,9 +13,9 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.14"
+          python-version: "3.15"
       - name: Install dev dependencies
-        run: pip install pytest pytest-cov pytest-timeout ruff==0.17.6 mypy pyyaml
+        run: pip install pytest pytest-cov pytest-timeout pytest-xdist ruff==0.17.6 mypy pyyaml
       - name: ruff lint
         run: ruff check scripts/ tests/
       - name: ruff format
@@ -23,7 +23,7 @@ jobs:
       - name: mypy --strict
         run: mypy scripts/
       - name: pytest + 100% coverage gate
-        run: pytest --cov=scripts --cov-report=term-missing
+        run: pytest -n auto --cov=scripts --cov-report=term-missing
 
   mutation:
     runs-on: ubuntu-latest
@@ -31,30 +31,23 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
-          # Pinned to 3.12: mutmut<3 does not run on 3.14. Do not let Renovate bump this.
-          python-version: "3.12"
+          python-version: "3.15"
       - name: Install dev dependencies
-        run: pip install pytest pytest-timeout pyyaml "mutmut<3"
-      # Mutation gate scoped to the dependency-resolution + config core, kept at zero
-      # survivors. Expanding the gated set to the remaining logic modules is tracked in
-      # the roadmap; presentational/template strings are intentionally not gated.
-      - name: mutation testing (no survivors allowed)
+        run: pip install pytest pytest-timeout pytest-xdist pyyaml "mutmut==3.10.0"
+      # mutmut runs only the tests that reach each mutated function, so the cost scales with
+      # the gated modules ([tool.mutmut] in pyproject.toml), not with the whole suite.
+      - name: mutation testing (every mutant killed)
         run: |
-          set -e
-          # Baseline must pass, else mutmut can't run — fail LOUDLY rather than vacuously
-          # report "no survivors" off a crashed run (e.g. a missing test dependency).
-          python -m pytest -x -q
-          mutmut run --paths-to-mutate "scripts/_paths.py,scripts/config.py" 2>&1 | tee mutmut_run.log || true
-          # Guard against a crashed run reporting green: a mutmut crash leaves no result
-          # data, so the survivor check below would pass vacuously. Catch the crash here.
-          if grep -qiE "Traceback|RuntimeError|cannot pickle" mutmut_run.log; then
-            echo "::error::mutmut did not run cleanly — the mutation gate is not actually testing:"
-            tail -20 mutmut_run.log
-            exit 1
-          fi
-          if mutmut results | grep -q "Survived"; then
-            echo "::error::Surviving mutants found — tests do not fully assert behaviour:"
-            mutmut results
-            exit 1
-          fi
-          echo "No surviving mutants."
+          mutmut run
+          mutmut export-cicd-stats
+          python - <<'EOF'
+          import json, subprocess, sys
+          stats = json.load(open("mutants/mutmut-cicd-stats.json"))
+          print(stats)
+          detected = stats["killed"] + stats["timeout"] + stats["segfault"]
+          if stats["total"] == 0 or detected != stats["total"]:
+              print("::error::Not every mutant was killed: the tests do not fully assert behaviour.")
+              subprocess.run(["mutmut", "results"])
+              sys.exit(1)
+          print(f"All {stats['total']} mutants killed.")
+          EOF
