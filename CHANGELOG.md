@@ -12,6 +12,9 @@
   branch neither blocks the push nor moves.
 
 ### Added
+- **`init_queue.py --milestones <file>` turns milestones on when the queue is created.** It writes a live
+  `milestones = "<file>"` into `tasks.toml` in place of the commented example; unset, milestones stay off.
+
 - **A brief resting on vendor data closes only on real-tenant counts, and an "error test" must be able to fail.**
   `move_brief` and the done backstop refuse a done close unless a ticked `Real tenant:` criterion lists every
   vendor as `<vendor> <linked>/<total>` with a linked count above zero; an unparsable item, a figure a CI job

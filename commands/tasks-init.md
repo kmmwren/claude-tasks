@@ -1,12 +1,13 @@
 ---
 description: Scaffold a new claude-tasks queue (lifecycle folders, config, brief template)
-argument-hint: "[path] [--name <project-name>] [--session <id> --fold-to <queue>]"
+argument-hint: "[path] [--name <project-name>] [--prefix <id-prefix>] [--milestones <file>] [--force] [--session <id> --fold-to <queue>]"
 ---
 
 Create a new task queue.
 
 Run the init script, passing through whatever the user gave in `$ARGUMENTS` (a target
-path and optional `--name`). If they gave no path, default to `~/tasks`:
+path and optional `--name`). If they gave no path, default to `~/tasks`. `--milestones <file>` turns
+milestones on, naming the file relative to the directory holding the queue; without it they stay off:
 
 ```bash
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/init_queue.py" ${ARGUMENTS:-~/tasks}
