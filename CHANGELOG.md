@@ -15,6 +15,10 @@
   a hooksPath that names a live directory, or a hook already in `.git/hooks`, is left alone with a warning.
 
 ### Changed
+- **The resume prompt starts every handed-off item at once.** `resume_prompt.py` prints one fan-out
+  `/claude-tasks:action-task <id> <id> ...` command for the handed-off briefs, so the successor claims and
+  dispatches them in a single message instead of one at a time; a brief id the downstream Stop gate cannot
+  parse is printed as its own single-item command so it cannot break the batch.
 - **The commit backstop enforces the same basis as `move_brief`.** `DoneBackstop` returns, to the folder it
   came from, a brief newly filed in done/ with an open criterion or with no criteria and no `closed_reason:`
   that stands without them (`criteria` does not), and a brief newly filed in parked/ with no `parked_reason:`

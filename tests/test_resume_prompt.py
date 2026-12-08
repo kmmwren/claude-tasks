@@ -2,6 +2,7 @@
 
 import json
 import pathlib
+import re
 
 import pytest
 import resume_prompt
@@ -294,10 +295,13 @@ def test_a_transcript_line_that_is_not_a_message_object_has_no_blocks(line: str)
 
 
 def test_a_three_item_handoff_prints_one_command_that_starts_all_three(rows: pathlib.Path) -> None:
-    handed = [resume_prompt.Handoff(pathlib.Path(f"ready/{n}.md"), f"task {n}") for n in "abc"]
+    handed = [
+        resume_prompt.Handoff(pathlib.Path(f"ready/{n}.md"), f"task {n}")
+        for n in ("aa", "bb", "cc")
+    ]
     prompt = resume_prompt.render(SID, None, resume_prompt.open_items(SID, rows), handed)
     commands = [line for line in prompt.splitlines() if "/claude-tasks:action-task" in line]
-    assert commands == ["/claude-tasks:action-task a b c"]
+    assert commands == ["/claude-tasks:action-task aa bb cc"]
     assert "dispatches one agent per brief in a single message" in " ".join(prompt.split())
 
 
@@ -317,3 +321,53 @@ def test_the_command_below_clause_appears_only_when_a_command_is_printed(
     assert "batched as parallel tool calls: each open item through its own action-task" in bare
     assert "command below" in full
     assert "each other open item through its own action-task" in full
+
+
+# Mirrors gates.d/block-serial-queue-loop.py in claude-config: the Stop gate reads the prompt with these.
+GATE_FAN_OUT = re.compile(
+    r"^[ \t]*/claude-tasks:action-task((?:[ \t]+[a-z0-9][a-z0-9-]*[a-z0-9])+)[ \t]*$", re.MULTILINE
+)
+GATE_REFERENCE = re.compile(
+    r"^[ \t]*-[ \t]+([a-z0-9][a-z0-9-]*[a-z0-9])[ \t]+(\(.*)$", re.MULTILINE
+)
+
+
+def _handed(*ids: str) -> list[resume_prompt.Handoff]:
+    return [resume_prompt.Handoff(pathlib.Path(f"ready/{i}.md"), f"task {i}") for i in ids]
+
+
+def _command_lines(prompt: str) -> list[str]:
+    return [line for line in prompt.splitlines() if line.startswith("/claude-tasks:action-task")]
+
+
+def test_a_well_formed_batch_prints_lines_the_stop_gate_parses(rows: pathlib.Path) -> None:
+    ids = ("alpha-one", "b2", "queue-loop-dispatches-x")
+    prompt = resume_prompt.render(SID, None, resume_prompt.open_items(SID, rows), _handed(*ids))
+    commands = _command_lines(prompt)
+    assert len(commands) == 1 and GATE_FAN_OUT.search(commands[0])
+    assert GATE_FAN_OUT.search(commands[0]).group(1).split() == list(ids)
+    assert [m.group(1) for m in GATE_REFERENCE.finditer(prompt)] == list(ids)
+
+
+def test_an_odd_id_is_run_singly_and_leaves_the_fan_out_line_intact(rows: pathlib.Path) -> None:
+    prompt = resume_prompt.render(
+        SID, None, resume_prompt.open_items(SID, rows), _handed("good-one", "Odd_Id.v2", "good-two")
+    )
+    commands = _command_lines(prompt)
+    assert commands == [
+        "/claude-tasks:action-task good-one good-two",
+        "/claude-tasks:action-task Odd_Id.v2",
+    ]
+    assert GATE_FAN_OUT.search(commands[0])
+
+
+@pytest.mark.parametrize("odd", ["Upper", "snake_case", "dotted.id", "x", "with space"])
+def test_each_kind_of_nonconforming_id_is_kept_off_the_fan_out_line(odd: str) -> None:
+    handed = _handed("good-one", odd)
+    assert resume_prompt.fan_out_command(handed) == "/claude-tasks:action-task good-one"
+    assert resume_prompt.single_commands(handed) == [f"/claude-tasks:action-task {odd}"]
+
+
+def test_a_batch_of_only_odd_ids_has_no_fan_out_line() -> None:
+    assert resume_prompt.fan_out_command([]) == ""
+    assert resume_prompt.fan_out_command(_handed("Odd")) == ""

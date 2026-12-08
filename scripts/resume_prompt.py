@@ -27,19 +27,22 @@ from transition import find_brief
 
 OPEN_STATUSES = ("in_progress", "pending")
 
-_BEFORE_START = (
+# The downstream Stop gate parses brief ids with this shape; one id outside it breaks the whole
+# fan-out line, so such ids are run singly.
+GATE_BRIEF_ID = re.compile(r"[a-z0-9][a-z0-9-]*[a-z0-9]")
+ACTION_TASK = "/claude-tasks:action-task"
+
+HANDED_OFF_SCOPE = "handed-off briefs through the one command below, each other open item"
+ALL_OPEN_SCOPE = "each open item"
+INSTRUCTIONS = (
     "Each item's queue brief holds its exact state and next step. Read the brief and re-check "
     "live state (gh pr view, git log, worktree status) before acting: anything may have moved "
     "since the handoff. Recreate each item on your own task ledger with metadata.brief set to "
     "its path, then start every item in your first message, batched as parallel tool calls: "
-)
-_HANDED_OFF = "handed-off briefs through the one command below, each other open item"
-_ALL_OPEN = "each open item"
-_AFTER_START = (
-    " through its own action-task. A subagent per item may build in that item's worktree and leave "
-    "the changes uncommitted; this session commits, pushes, opens the PRs and runs every CI "
-    "watcher in the background together. List order matters only where an item's brief lists "
-    "blocked_by. When an item ships, move its brief to done/. "
+    "{scope} through its own action-task. A subagent per item may build in that item's worktree "
+    "and leave the changes uncommitted; this session commits, pushes, opens the PRs and runs "
+    "every CI watcher in the background together. List order matters only where an item's brief "
+    "lists blocked_by. When an item ships, move its brief to done/. "
     "A background agent or task listed under an item was running at the handoff and has since "
     "finished or died: read its output file first and re-run it only when that output is missing. "
     "When you hand off, run /claude-tasks:handoff, which prints the next copy of this prompt."
@@ -216,14 +219,24 @@ class Handoff:
         return f"- {self.brief.stem}  ({self.subject}; brief {self.brief})"
 
 
-def instructions(has_handoffs: bool) -> str:
+def instructions(handed: list[Handoff]) -> str:
     """The resume instructions, naming the fan-out command only when the prompt prints one."""
-    return _BEFORE_START + (_HANDED_OFF if has_handoffs else _ALL_OPEN) + _AFTER_START
+    return INSTRUCTIONS.format(scope=HANDED_OFF_SCOPE if handed else ALL_OPEN_SCOPE)
+
+
+def _fans_out(handoff: Handoff) -> bool:
+    return GATE_BRIEF_ID.fullmatch(handoff.brief.stem) is not None
 
 
 def fan_out_command(handed: list[Handoff]) -> str:
-    """One command for every handed-off brief, so the successor cannot start them one at a time."""
-    return "/claude-tasks:action-task " + " ".join(h.brief.stem for h in handed)
+    """One command for every conforming brief, so the successor cannot start them one at a time."""
+    ids = [h.brief.stem for h in handed if _fans_out(h)]
+    return f"{ACTION_TASK} {' '.join(ids)}" if ids else ""
+
+
+def single_commands(handed: list[Handoff]) -> list[str]:
+    """One command per brief whose id the fan-out line cannot carry."""
+    return [f"{ACTION_TASK} {h.brief.stem}" for h in handed if not _fans_out(h)]
 
 
 @dataclass(frozen=True)
@@ -337,16 +350,18 @@ def header(session_id: str, mission: Mission | None) -> str:
 def _handoff_section(handed: list[Handoff]) -> str:
     if not handed:
         return ""
-    return "\n".join([HANDOFF_INSTRUCTIONS, fan_out_command(handed), *(h.line() for h in handed)])
+    commands = [c for c in (fan_out_command(handed), *single_commands(handed)) if c]
+    return "\n".join([HANDOFF_INSTRUCTIONS, *commands, *(h.line() for h in handed)])
 
 
 def render(
     session_id: str, mission: Mission | None, items: list[Item], handed: list[Handoff] | None = None
 ) -> str:
+    handed = handed or []
     open_lines = "\n".join(line for i in items for line in i.lines())
-    sections = [s for s in (open_lines, _handoff_section(handed or [])) if s]
+    sections = [s for s in (open_lines, _handoff_section(handed)) if s]
     body = "\n\n".join(sections) or "- (no open items: seed the next one from the mission)"
-    return f"{header(session_id, mission)}\n\n{instructions(bool(handed))}\n\n{body}\n"
+    return f"{header(session_id, mission)}\n\n{instructions(handed)}\n\n{body}\n"
 
 
 def main(argv: list[str] | None = None) -> int:
