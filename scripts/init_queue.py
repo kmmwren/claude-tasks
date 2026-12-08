@@ -204,7 +204,11 @@ def init_queue(
     register = root / REGISTER_FILE
     if not register.exists():
         register.write_text(stub(project, chosen))
-    milestones_line = f"milestones = {json.dumps(milestones)}" if milestones else MILESTONES_OFF
+    milestones_line = (
+        f"milestones = {json.dumps(milestones, ensure_ascii=False)}"
+        if milestones
+        else MILESTONES_OFF
+    )
     config = TASKS_TOML.format(name=project, milestones_line=milestones_line)
     (root / CONFIG_FILE).write_text(config + (session.toml() if session else ""))
     if session is not None:
