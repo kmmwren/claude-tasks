@@ -180,7 +180,7 @@ def test_an_item_closed_into_an_open_brief_prints_its_action_task_command(
     handed = resume_prompt.handoffs(SID, rows)
     prompt = resume_prompt.render(SID, None, resume_prompt.open_items(SID, rows), handed)
     assert [h.brief.stem for h in handed] == ["rel-dbt"]
-    assert "- /claude-tasks:action-task rel-dbt  (task 1; brief " in prompt
+    assert "\n/claude-tasks:action-task rel-dbt\n- rel-dbt  (task 1; brief " in prompt
     assert "seed the next one" not in prompt
 
 
@@ -227,7 +227,7 @@ def test_an_item_handed_to_a_brief_id_is_listed_with_that_brief_unless_it_is_don
         queue / "blocked" / "waits.md",
         queue / "ready" / "queued.md",
     ]
-    assert handed[0].line().startswith("- /claude-tasks:action-task waits  (task 1; brief ")
+    assert handed[0].line().startswith("- waits  (task 1; brief ")
 
 
 def test_open_items_print_before_handoffs(rows: pathlib.Path) -> None:
@@ -245,7 +245,7 @@ def test_the_prompt_tells_the_successor_to_start_every_item_at_once(rows: pathli
     assert "batched as parallel tool calls" in prompt
     assert "this session commits, pushes, opens the PRs and runs every CI watcher" in prompt
     assert "List order matters only where an item's brief lists blocked_by" in prompt
-    assert "Start all of them at once" in prompt
+    assert "Start them all with the one command below" in prompt
     assert "in this order" not in prompt
     assert "—" not in prompt
 
@@ -291,3 +291,11 @@ def test_no_transcript_means_no_handoffs(tmp_path: pathlib.Path) -> None:
 @pytest.mark.parametrize("line", ["not json", "[1, 2]", '"text"', '{"message": "plain"}'])
 def test_a_transcript_line_that_is_not_a_message_object_has_no_blocks(line: str) -> None:
     assert resume_prompt._blocks(line) == []
+
+
+def test_a_three_item_handoff_prints_one_command_that_starts_all_three(rows: pathlib.Path) -> None:
+    handed = [resume_prompt.Handoff(pathlib.Path(f"ready/{n}.md"), f"task {n}") for n in "abc"]
+    prompt = resume_prompt.render(SID, None, resume_prompt.open_items(SID, rows), handed)
+    commands = [line for line in prompt.splitlines() if "/claude-tasks:action-task" in line]
+    assert commands == ["/claude-tasks:action-task a b c"]
+    assert "dispatches one agent per brief in a single message" in " ".join(prompt.split())

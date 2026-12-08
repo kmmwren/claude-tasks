@@ -42,9 +42,9 @@ INSTRUCTIONS = (
 )
 
 HANDOFF_INSTRUCTIONS = (
-    "These items were closed into queue briefs at the handoff. Start all of them at once, "
-    "each with its command, as parallel tool calls in your first message. Each command moves "
-    "the brief to in-progress and works it to done:"
+    "These items were closed into queue briefs at the handoff. Start them all with the one "
+    "command below, in your first message: it claims every brief and dispatches one agent per "
+    "brief in a single message. The list under it is for reference only:"
 )
 
 
@@ -209,9 +209,12 @@ class Handoff:
         return cls(found, item.subject) if found and found.parent.name != "done" else None
 
     def line(self) -> str:
-        return (
-            f"- /claude-tasks:action-task {self.brief.stem}  ({self.subject}; brief {self.brief})"
-        )
+        return f"- {self.brief.stem}  ({self.subject}; brief {self.brief})"
+
+
+def fan_out_command(handed: list[Handoff]) -> str:
+    """One command for every handed-off brief, so the successor cannot start them one at a time."""
+    return "/claude-tasks:action-task " + " ".join(h.brief.stem for h in handed)
 
 
 @dataclass(frozen=True)
@@ -323,7 +326,9 @@ def header(session_id: str, mission: Mission | None) -> str:
 
 
 def _handoff_section(handed: list[Handoff]) -> str:
-    return "\n".join([HANDOFF_INSTRUCTIONS, *(h.line() for h in handed)]) if handed else ""
+    if not handed:
+        return ""
+    return "\n".join([HANDOFF_INSTRUCTIONS, fan_out_command(handed), *(h.line() for h in handed)])
 
 
 def render(

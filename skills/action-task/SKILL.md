@@ -1,6 +1,6 @@
 ---
 name: action-task
-description: Use when the user wants Claude to actually DO / execute / action / run / work on / pick up / start / tackle a SPECIFIC task that already lives in the claude-tasks queue — e.g. "action the staging task", "do the onboarding brief", "work on the billing one", "pick up X from the queue", "start the migration task". Resolves the phrase to a single brief, moves it to in-progress, executes it end-to-end against its success criteria, and marks it done (or escalates if it hits something only the user can decide). NOT for adding a task (use queue-task / raw-capture) or offloading the current session's loose ends (use handoff).
+description: Use when the user wants Claude to actually DO / execute / action / run / work on / pick up / start / tackle a SPECIFIC task that already lives in the claude-tasks queue — e.g. "action the staging task", "do the onboarding brief", "work on the billing one", "pick up X from the queue", "start the migration task". Resolves the phrase to a single brief, moves it to in-progress, executes it end-to-end against its success criteria, and marks it done (or escalates if it hits something only the user can decide). Given several ids at once, starts them all in parallel, one agent per brief. NOT for adding a task (use queue-task / raw-capture) or offloading the current session's loose ends (use handoff).
 ---
 
 # action-task — execute one specific brief from the queue
@@ -13,6 +13,21 @@ corrupt concurrent writes).
 
 All commands below resolve the queue via `$CLAUDE_TASKS_DIR` → nearest `.tasks/` →
 `~/tasks`, or pass `--root <path>`.
+
+## Several ids: fan out
+
+`/claude-tasks:action-task a b c`, the form a resume prompt prints, starts every named brief at once:
+
+1. Resolve and gate each id as in steps 1 to 3. One that needs input or is blocked is reported,
+   not started; the rest go ahead.
+2. Claim each with step 4's `transition.py move <id> in-progress --assignee ...`, one call per id.
+3. In ONE message, dispatch one background Agent per claimed brief. Each prompt names its brief
+   id and path and says to work the success criteria in its own worktree, leaving the change
+   uncommitted.
+4. As each agent reports, the session commits, pushes, opens the PR, watches CI and closes the
+   brief with step 6. Agents never commit, push or watch.
+
+With one id, the flow below runs unchanged.
 
 ## The flow
 
