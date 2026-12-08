@@ -7,6 +7,7 @@ on disk and publishes it from `land`, running the route's `refresh` and `gate` c
 rebuilt or checks passed before anything reaches its branch.
 """
 
+import abc
 import dataclasses
 import datetime
 import os
@@ -118,18 +119,19 @@ class StepResult:
         return cls(done.returncode == 0, "\n".join(tail))
 
 
-class Delivery:
+class Delivery(abc.ABC):
     """How one route's copies reach its queue's published branch."""
 
     def __init__(self, route: Route) -> None:
         self.route = route
 
+    @abc.abstractmethod
     def at_apply(self, written: Sequence[pathlib.Path], message: str) -> bool:
         """Delivery done as the copies are written; True also when it is left to `publish`."""
-        raise NotImplementedError
 
+    @abc.abstractmethod
     def publish(self, paths: Sequence[pathlib.Path], message: str) -> bool:
-        raise NotImplementedError
+        """True when the copies reached the queue's published branch."""
 
 
 class Direct(Delivery):

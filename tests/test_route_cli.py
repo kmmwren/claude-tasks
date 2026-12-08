@@ -16,6 +16,7 @@ from tests.route_helpers import (
     routing_block,
     write_brief,
 )
+from tests.test_git_sync import git
 
 CART = route_block("cart", "{cart}", terms=["cart-api"])
 
@@ -337,3 +338,18 @@ def test_a_directory_that_is_no_queue_stops_with_the_init_hint(tmp_path):
 def test_a_subcommand_is_required(tmp_path):
     with pytest.raises(SystemExit):
         main([], root=tmp_path)
+
+
+def test_settle_names_a_brief_whose_copy_was_pushed_outside_the_router(tmp_path, capsys):
+    target = published_root_queue(tmp_path)
+    desk = desk_routing_to(tmp_path, target)
+    write_brief(desk.root, "b1")
+    cli(desk, "apply", "shop", "b1", "--no-commit")
+    git(target, "add", "-A")
+    git(target, "commit", "-qm", "copy")
+    git(target, "push", "-q", "origin", "main")
+    capsys.readouterr()
+
+    assert cli(desk, "settle") == 0
+
+    assert capsys.readouterr().out == "b1 -> shop\n"

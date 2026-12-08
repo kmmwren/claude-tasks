@@ -402,3 +402,12 @@ def test_land_goes_on_to_the_next_project_when_one_cannot_be_published(
     assert "route: cart could not be landed: PermissionError: read-only queue" in (
         capsys.readouterr().err
     )
+
+
+def test_a_copy_record_the_source_will_not_commit_stops_the_apply(tmp_path, monkeypatch):
+    desk, _ = cart_desk(tmp_path)
+    write_brief(desk.root, "b1")
+    monkeypatch.setattr(route_apply, "commit_source", lambda *a, **k: False)
+
+    with pytest.raises(RouteNotCommitted, match="did not commit the copy record for b1"):
+        apply(desk, "cart", ["b1"])
