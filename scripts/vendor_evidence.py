@@ -96,7 +96,10 @@ def _compiled(patterns: Iterable[str]) -> tuple[re.Pattern[str], ...]:
         try:
             out.append(re.compile(pattern, re.I))
         except re.error as e:
-            warn(f"[{CONFIG_SECTION}] pattern {pattern!r} is not a regex ({e}); ignoring it", "vendor_evidence")
+            warn(
+                f"[{CONFIG_SECTION}] pattern {pattern!r} is not a regex ({e}); ignoring it",
+                "vendor_evidence",
+            )
     return tuple(out)
 
 

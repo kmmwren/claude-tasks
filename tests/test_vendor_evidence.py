@@ -143,14 +143,18 @@ def test_a_queue_without_the_section_uses_the_generic_phrases(tmp_path):
 
 
 def test_a_bad_pattern_warns_and_is_skipped(tmp_path, capsys):
-    patterns = VendorDataPatterns.of_queue(queue_with(tmp_path, "[vendor_evidence]\ndata_patterns = ['(']\n"))
+    patterns = VendorDataPatterns.of_queue(
+        queue_with(tmp_path, "[vendor_evidence]\ndata_patterns = ['(']\n")
+    )
     assert patterns == VendorDataPatterns.generic()
     assert "is not a regex" in capsys.readouterr().err
 
 
 def test_closing_reads_the_patterns_of_the_queue_the_brief_is_in(tmp_path):
     root = queue_with(tmp_path, ACME)
-    [problem] = closing_problems(brief("- [x] every ds_qualys_detection maps"), root / "ready" / "hop.md")
+    [problem] = closing_problems(
+        brief("- [x] every ds_qualys_detection maps"), root / "ready" / "hop.md"
+    )
     assert problem.startswith("hop: its criteria depend on vendor data")
 
 

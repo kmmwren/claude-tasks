@@ -62,7 +62,12 @@ from facts import declared_brief, facts_files
 from host_land import HostQueue, LandError
 from milestones import MilestonesError, milestone_titles
 from prose_dependency import decisions_dir, prose_problems
-from vendor_evidence import VendorDataPatterns, depends_on_vendor_data, has_real_tenant_criterion, real_tenant_via_ci
+from vendor_evidence import (
+    VendorDataPatterns,
+    depends_on_vendor_data,
+    has_real_tenant_criterion,
+    real_tenant_via_ci,
+)
 
 UNSHIPPED_AFTER = 6 * 3600.0  # seconds a brief may wait in a host checkout before it is a finding
 
@@ -243,7 +248,11 @@ def _vendor_evidence_problems(b: Brief, vendor_data: VendorDataPatterns) -> list
     """A vendor-data brief still to be done needs a `Real tenant:` criterion, and that criterion is no CI job."""
     out = []
     open_work = b.status in ("ready", "in-progress", "blocked")
-    if open_work and depends_on_vendor_data(b.body, vendor_data) and not has_real_tenant_criterion(b.body):
+    if (
+        open_work
+        and depends_on_vendor_data(b.body, vendor_data)
+        and not has_real_tenant_criterion(b.body)
+    ):
         out.append(
             Problem(
                 "vendor-data-no-real-tenant",
