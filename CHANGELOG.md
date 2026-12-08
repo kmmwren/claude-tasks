@@ -12,6 +12,8 @@
   branch neither blocks the push nor moves.
 
 ### Added
+- **`init_queue.py --milestones <file>` turns milestones on when the queue is created.** It writes a live
+  `milestones = "<file>"` into `tasks.toml` in place of the commented example; unset, milestones stay off.
 - **A git pre-commit hook runs the done backstop on a hand `git commit`.** `githooks/pre-commit` execs
   `scripts/pre_commit.py`, which applies `done_guard`'s own rules to the briefs staged as added or renamed into
   done/ or parked/ and refuses the commit with the backstop's message. `git_sync` points a queue repo's

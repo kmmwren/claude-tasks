@@ -96,6 +96,14 @@ def test_main_passes_milestones_through(tmp_path):
     assert config.load_config(tmp_path / "q")["milestones"] == "docs/milestones.toml"
 
 
+def test_milestones_path_with_quote_and_backslash_round_trips(tmp_path):
+    import config
+
+    path = 'odd"dir\\m.toml'
+    root = init_queue.init_queue(tmp_path / "q", milestones=path)
+    assert config.load_config(root)["milestones"] == path
+
+
 def _session(tmp_path):
     parent = init_queue.init_queue(tmp_path / "parent")
     return init_queue.SessionLink("s1", parent.resolve()), {

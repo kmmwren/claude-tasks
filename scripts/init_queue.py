@@ -110,14 +110,14 @@ timezone = "UTC"
 # OPTIONAL. Path (relative to the directory holding this queue) of a milestones file the
 # project owns. Unset, the queue has no milestones and `milestone:` is ignored. Each
 # [milestone.<id>] table may carry `title` and `release` (the release it ships in).
-# milestones = "docs/milestones.toml"
+{milestones_line}
 
 # OPTIONAL. Directory of fleet-blocker records, one <id>.json each (id, summary, status
 # active|cleared|unverified, ...). A brief whose `clears:` names an active or unverified
 # blocker ranks first. Unset, the feature is off. Relative paths resolve beside the queue.
 # fleet_blockers_dir = "fleet-blockers"
 """
-MILESTONES_EXAMPLE = '# milestones = "docs/milestones.toml"'
+MILESTONES_OFF = '# milestones = "docs/milestones.toml"'
 
 GITIGNORE = """\
 # generated board view
@@ -197,9 +197,8 @@ def init_queue(
     register = root / REGISTER_FILE
     if not register.exists():
         register.write_text(stub(project, chosen))
-    config = TASKS_TOML.format(name=project)
-    if milestones:
-        config = config.replace(MILESTONES_EXAMPLE, f"milestones = {json.dumps(milestones)}")
+    milestones_line = f"milestones = {json.dumps(milestones)}" if milestones else MILESTONES_OFF
+    config = TASKS_TOML.format(name=project, milestones_line=milestones_line)
     (root / CONFIG_FILE).write_text(config + (session.toml() if session else ""))
     if session is not None:
         session.bind(root, env)
