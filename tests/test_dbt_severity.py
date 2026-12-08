@@ -130,7 +130,7 @@ def test_a_checkout_without_a_dbt_project_is_not_dbt_and_has_no_singular_tests(t
 def test_a_project_default_applies_to_a_yml_entry_without_its_own_severity(tmp_path):
     repo = tmp_path / "p"
     write(repo, "dbt_project.yml", "name: p\ndata_tests:\n  p:\n    +severity: warn\n")
-    write(repo, "models/s.yml", "x:\n  - plain_entry:\n      arguments: {}\n")
+    write(repo, "models/s.yml", "data_tests:\n  - plain_entry:\n      arguments: {}\n")
     assert warn_severity_tests(repo, ["plain_entry"]) == ["plain_entry"]
 
 
@@ -172,3 +172,31 @@ def test_each_file_is_read_once_however_many_tests_are_asked_for(dbt, monkeypatc
     for name in ("singular_warn", "yml_warn_entry", "singular_warn", "yml_warn_entry"):
         repo.severity(name)
     assert len(reads) == len(set(reads))
+
+
+def test_a_model_or_column_sharing_the_tests_name_is_not_the_test(tmp_path):
+    write(tmp_path, "dbt_project.yml", PROJECT)
+    yml = "models:\n  - name: missing_test\n    columns:\n      - name: missing_test\n"
+    write(tmp_path, "models/schema.yml", yml)
+    assert DbtRepo(tmp_path).severity("missing_test") is None
+
+
+def test_a_test_listed_at_its_parents_indent_is_still_under_tests(tmp_path):
+    write(tmp_path, "dbt_project.yml", PROJECT)
+    yml = "data_tests:\n# singular test properties\n- name: compact_warn\n  config:\n    severity: warn\n"
+    write(tmp_path, "tests/props.yml", yml)
+    assert DbtRepo(tmp_path).severity("compact_warn") is Severity.WARN
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "          - flow_warn:\n              config: {severity: warn}\n",
+        "          - flow_warn: {config: {where: 'x', severity: 'warn'}}\n",
+    ],
+)
+def test_severity_is_read_from_an_inline_yaml_mapping(tmp_path, entry):
+    write(tmp_path, "dbt_project.yml", PROJECT)
+    head = "models:\n  - name: m\n    columns:\n      - name: c\n        data_tests:\n"
+    write(tmp_path, "models/schema.yml", head + entry)
+    assert DbtRepo(tmp_path).severity("flow_warn") is Severity.WARN

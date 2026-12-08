@@ -24,7 +24,9 @@ class Severity(Enum):
 SKIP_DIRS = frozenset({".git", "node_modules", "target", "dbt_packages", ".venv", "venv"})
 SINGULAR_CONFIG = re.compile(r"config\s*\((.*?)\)\s*\}\}", re.S)
 SINGULAR_SEVERITY = re.compile(r"severity\s*=\s*['\"](\w+)['\"]")
-YAML_SEVERITY = re.compile(r"^\s*-?\s*['\"]?\+?severity['\"]?:\s*['\"]?(warn|error)\b", re.M | re.I)
+YAML_SEVERITY = re.compile(
+    r"(?:^\s*-?\s*|[{,]\s*)['\"]?\+?severity['\"]?:\s*['\"]?(warn|error)\b", re.M | re.I
+)
 PROJECT_NAME = re.compile(r"^name:\s*['\"]?([^'\"\s#]+)", re.M)
 PROJECT_TESTS_KEYS = ("tests", "data_tests")
 TEST_PATHS = re.compile(r"^test-paths:[ \t]*(.*(?:\n(?:[ \t]+|-).*)*)", re.M)
@@ -124,6 +126,31 @@ def _owner(lines: list[str], at: int) -> int:
     return next(shallower, at)
 
 
+def _parent(lines: list[str], at: int) -> int | None:
+    """The line holding line `at`; a list item may sit at its parent key's own indent."""
+    level = _indent(lines[at])
+    item = lines[at].lstrip().startswith("-")
+    for j in range(at - 1, -1, -1):
+        text = lines[j].lstrip()
+        if not text or text.startswith("#"):
+            continue
+        if _indent(lines[j]) < level or (item and _indent(lines[j]) == level and text[0] != "-"):
+            return j
+    return None
+
+
+def _key(line: str) -> str:
+    return line.strip().lstrip("-").strip().partition(":")[0].strip("'\"")
+
+
+def _under_tests(lines: list[str], at: int) -> bool:
+    """Whether line `at` sits beneath a `tests:` or `data_tests:` key, so a model or column of the same name is not a test."""
+    parent = _parent(lines, at)
+    while parent is not None and _key(lines[parent]) not in PROJECT_TESTS_KEYS:
+        parent = _parent(lines, parent)
+    return parent is not None
+
+
 def _owner_block(lines: list[str], at: int) -> list[str]:
     """The YAML list item or mapping that the line `at` belongs to, from its owner line to the next sibling."""
     owner = _owner(lines, at)
@@ -195,13 +222,14 @@ class DbtRepo:
         return out
 
     def _declared(self, name: str) -> list[Severity]:
-        entry = re.compile(rf"^\s*-?\s*(?:name:\s*)?['\"]?{re.escape(name)}['\"]?\s*:?\s*$")
+        entry = re.compile(rf"^\s*-?\s*(?:name:\s*)?['\"]?{re.escape(name)}['\"]?\s*(?::.*)?$")
         out = []
         for path in (*self._files[".yml"], *self._files[".yaml"]):
             if (text := self._text(path)) is None:
                 continue
             lines = text.splitlines()
-            for at in (i for i, line in enumerate(lines) if entry.match(line)):
+            matched = (i for i, line in enumerate(lines) if entry.match(line))
+            for at in (i for i in matched if _under_tests(lines, i)):
                 block = "\n".join(_owner_block(lines, at))
                 out.append(self._or_default(path, YAML_SEVERITY.search(block)))
         return out

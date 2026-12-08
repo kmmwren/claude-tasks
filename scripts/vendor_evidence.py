@@ -254,10 +254,11 @@ def real_tenant_problems(text: str, patterns: VendorDataPatterns = GENERIC) -> l
     return [p for c in found for p in c.problems] if found else [MISSING_REAL_TENANT]
 
 
-ERROR_TEST = re.compile(r"error tests?\s+`?([A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+)`?", re.I)
-SEVERITY_ERROR_TEST = re.compile(
-    r"\btests?\s+`([A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+)`(?=[^.;]*\bseverity\s+error\b)", re.I
+# A backticked name is any identifier; a bare one needs an underscore, so a prose word is never a test name.
+ERROR_TEST = re.compile(
+    r"error tests?\s+(?:`([A-Za-z]\w*)`|([A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+))", re.I
 )
+SEVERITY_ERROR_TEST = re.compile(r"\btests?\s+`([A-Za-z]\w*)`(?=[^.;]*\bseverity\s+error\b)", re.I)
 
 
 def error_test_names(text: str) -> list[str]:
@@ -266,7 +267,9 @@ def error_test_names(text: str) -> list[str]:
         name
         for line in criteria_lines(text)
         for pattern in (ERROR_TEST, SEVERITY_ERROR_TEST)
-        for name in pattern.findall(line)
+        for match in pattern.finditer(line)
+        for name in match.groups()
+        if name
     )
     return list(dict.fromkeys(found))
 

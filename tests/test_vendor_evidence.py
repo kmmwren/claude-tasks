@@ -312,6 +312,15 @@ def test_plain_words_and_lines_without_error_test_name_nothing():
     assert error_test_names(text) == []
 
 
+def test_a_backticked_test_name_without_an_underscore_is_an_error_test():
+    text = brief(
+        "- [ ] error test `orphans` fails the build",
+        "- [ ] dbt test `strays` is severity error",
+        "- [ ] an error test fails the build",
+    )
+    assert error_test_names(text) == ["orphans", "strays"]
+
+
 # --- closing_problems ---------------------------------------------------------------------------
 
 
