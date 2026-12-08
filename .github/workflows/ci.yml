@@ -33,7 +33,7 @@ jobs:
         with:
           python-version: "3.14"
       - name: Install dev dependencies
-        run: pip install pytest pytest-timeout pyyaml "mutmut==3.10.0"
+        run: pip install pytest pytest-timeout pytest-xdist pyyaml "mutmut==3.10.0"
       # mutmut runs only the tests that reach each mutated function, so the cost scales with
       # the gated modules ([tool.mutmut] in pyproject.toml), not with the whole suite.
       - name: mutation testing (every mutant killed)
