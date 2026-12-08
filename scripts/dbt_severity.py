@@ -42,12 +42,17 @@ def _severity(word: str) -> Severity:
     return Severity.WARN if word.lower() == "warn" else Severity.ERROR
 
 
-def _manifest_severities(path: pathlib.Path) -> dict[str, Severity]:
-    """Each test's severity as dbt resolved it at its last parse; an absent manifest is empty, an unreadable one warns."""
+def _manifest_severities(path: pathlib.Path) -> dict[str, list[Severity]]:
+    """Every severity dbt resolved for each test name at its last parse; an absent manifest is empty, an unreadable one warns."""
     try:
         nodes = json.loads(path.read_text()).get("nodes", {})
         tests = (n for n in nodes.values() if n.get("resource_type") == "test")
-        return {n["name"]: _severity(str(n.get("config", {}).get("severity"))) for n in tests}
+        found: dict[str, list[Severity]] = {}
+        for n in tests:
+            found.setdefault(n["name"], []).append(
+                _severity(str(n.get("config", {}).get("severity")))
+            )
+        return found
     except FileNotFoundError:
         return {}
     except (OSError, ValueError, AttributeError, KeyError, TypeError) as e:
@@ -173,7 +178,8 @@ def _owner_block(lines: list[str], at: int) -> list[str]:
     owner = _owner(lines, at)
     base = _indent(lines[owner])
     inside = itertools.takewhile(
-        lambda ln: not ln.strip() or _indent(ln) > base, lines[owner + 1 :]
+        lambda ln: not ln.strip() or ln.lstrip().startswith("#") or _indent(ln) > base,
+        lines[owner + 1 :],
     )
     return [lines[owner], *inside]
 
@@ -216,7 +222,7 @@ class DbtRepo:
         return sorted(projects, key=lambda p: len(p.root.parts))
 
     @cached_property
-    def _manifests(self) -> list[dict[str, Severity]]:
+    def _manifests(self) -> list[dict[str, list[Severity]]]:
         return [_manifest_severities(p.root.joinpath(*MANIFEST)) for p in self._projects]
 
     @property
@@ -257,7 +263,7 @@ class DbtRepo:
 
     def severity(self, name: str) -> Severity | None:
         """WARN when any definition of the test warns, ERROR when it is defined and none does, None when not found."""
-        built = (m[name] for m in self._manifests if name in m)
+        built = (s for m in self._manifests for s in m.get(name, []))
         found = [*self._singular(name), *self._declared(name), *built]
         if not found:
             return None

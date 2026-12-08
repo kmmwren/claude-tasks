@@ -268,3 +268,23 @@ def test_an_unreadable_manifest_warns_and_the_files_still_decide(built, capsys, 
     assert repo.severity("file_warn") is Severity.WARN
     assert repo.severity("hidden_warn") is Severity.ERROR
     assert "manifest.json" in capsys.readouterr().err
+
+
+def test_a_comment_between_a_test_and_its_config_does_not_end_the_test(tmp_path):
+    write(tmp_path, "dbt_project.yml", PROJECT)
+    yml = (
+        "models:\n  - name: m\n    data_tests:\n      - commented_warn:\n"
+        "      # why this only warns\n          config:\n            severity: warn\n"
+    )
+    write(tmp_path, "models/s.yml", yml)
+    assert DbtRepo(tmp_path).severity("commented_warn") is Severity.WARN
+
+
+def test_a_warning_survives_a_later_manifest_test_of_the_same_name(tmp_path):
+    write(tmp_path, "dbt_project.yml", PROJECT)
+    nodes = {
+        "test.pkg_a.dup": {"resource_type": "test", "name": "dup", "config": {"severity": "warn"}},
+        "test.pkg_b.dup": {"resource_type": "test", "name": "dup", "config": {"severity": "error"}},
+    }
+    write(tmp_path, "target/manifest.json", json.dumps({"nodes": nodes}))
+    assert DbtRepo(tmp_path).severity("dup") is Severity.WARN
