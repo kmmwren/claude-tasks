@@ -1,0 +1,357 @@
+import json
+
+import pytest
+import route_apply
+from route_apply import (
+    ApplyConflict,
+    apply,
+    apply_each,
+    close_finished,
+    commit_source,
+    land_routes,
+    pointer_text,
+    settle,
+    settle_quietly,
+)
+from route_landing import Landing
+from route_state import POINTERS, Refused, RouteNotCommitted, RouteRow
+
+from tests.route_helpers import (
+    desk_routing_to,
+    desk_with,
+    make_queue,
+    published_root_queue,
+    route_block,
+    write_brief,
+)
+from tests.test_git_sync import committed_files, git
+
+CART = route_block("cart", "{cart}", terms=["cart-api"])
+
+
+def cart_desk(tmp_path, **fields):
+    """A source queue with one non-git target, so a copy is written but never lands."""
+    block = route_block("cart", "{cart}", terms=["cart-api"], **fields)
+    desk, queues = desk_with(tmp_path, block, targets=["cart"])
+    return desk, queues["cart"]
+
+
+def events(desk) -> list[tuple[str, str]]:
+    return [(r.id, r.event) for r in desk.ledger.rows()]
+
+
+def test_apply_copies_the_brief_and_records_the_route_but_keeps_the_source(tmp_path):
+    desk, cart = cart_desk(tmp_path)
+    source = write_brief(desk.root, "b1", body="touches the cart-api")
+
+    written = apply(desk, "cart", ["b1"])
+
+    assert written == [cart / "ready" / "b1.md"]
+    assert "routed from ready/b1.md into project cart" in written[0].read_text()
+    assert source.exists() and not (desk.root / POINTERS / "b1.md").exists()
+    row = desk.ledger.rows()[0]
+    assert (row.id, row.source, row.project, row.to, row.event) == (
+        "b1",
+        "ready/b1.md",
+        "cart",
+        str(written[0]),
+        "copied",
+    )
+
+
+def test_apply_moves_only_the_briefs_it_is_given(tmp_path):
+    desk, cart = cart_desk(tmp_path)
+    write_brief(desk.root, "b1")
+    write_brief(desk.root, "b2")
+
+    apply(desk, "cart", ["b2"])
+
+    assert not (cart / "ready" / "b1.md").exists()
+    assert [r.id for r in desk.ledger.rows()] == ["b2"]
+
+
+def test_apply_refuses_a_project_the_queue_does_not_declare(tmp_path):
+    desk, _ = cart_desk(tmp_path)
+    write_brief(desk.root, "b1")
+
+    with pytest.raises(Refused, match="no route for project 'nope'"):
+        apply(desk, "nope", ["b1"])
+
+    assert desk.ledger.rows() == []
+
+
+def test_apply_refuses_a_route_that_takes_no_briefs(tmp_path):
+    desk, cart = cart_desk(tmp_path, hold="freeze until the migration")
+    write_brief(desk.root, "b1")
+
+    with pytest.raises(Refused, match="cart takes no briefs: freeze until the migration"):
+        apply(desk, "cart", ["b1"])
+
+    assert not (cart / "ready" / "b1.md").exists()
+
+
+def test_apply_leaves_an_in_progress_brief_where_it_is(tmp_path):
+    desk, cart = cart_desk(tmp_path)
+    write_brief(desk.root, "live", folder="in-progress")
+
+    assert apply(desk, "cart", ["live"]) == []
+
+    assert desk.ledger.rows() == []
+    assert not (cart / "in-progress" / "live.md").exists()
+
+
+def test_a_brief_already_in_flight_is_not_copied_twice(tmp_path):
+    desk, _ = cart_desk(tmp_path)
+    write_brief(desk.root, "b1")
+    apply(desk, "cart", ["b1"])
+
+    assert apply(desk, "cart", ["b1"]) == []
+
+    assert len(desk.ledger.rows()) == 1
+
+
+def test_a_conflicting_copy_fails_that_brief_and_still_copies_the_rest(tmp_path):
+    desk, cart = cart_desk(tmp_path)
+    write_brief(desk.root, "b1")
+    write_brief(desk.root, "b2")
+    theirs = write_brief(cart, "b1", body="the project's own b1")
+
+    with pytest.raises(ApplyConflict) as raised:
+        apply(desk, "cart", ["b1", "b2"])
+
+    assert list(raised.value.failed) == ["b1"]
+    assert (cart / "ready" / "b2.md").exists()
+    assert "the project's own b1" in theirs.read_text()
+    assert [r.id for r in desk.ledger.rows()] == ["b2"]
+
+
+def test_a_copy_an_earlier_run_wrote_without_recording_is_recorded_now(tmp_path):
+    desk, cart = cart_desk(tmp_path)
+    write_brief(desk.root, "b1")
+    apply(desk, "cart", ["b1"])
+    desk.ledger.log.write_text("")
+
+    assert apply(desk, "cart", ["b1"]) == []
+
+    assert [r.id for r in desk.ledger.rows()] == ["b1"]
+    assert (cart / "ready" / "b1.md").exists()
+
+
+def test_apply_each_reports_every_brief_that_did_not_move_and_goes_on(tmp_path, capsys):
+    desk, _ = cart_desk(tmp_path)
+    write_brief(desk.root, "b1")
+    write_brief(desk.root, "b2")
+
+    failed = apply_each(desk, {"nope": ["b1"], "cart": ["b2"]})
+
+    assert list(failed) == ["b1"] and failed["b1"].startswith("nope: Refused:")
+    assert [r.id for r in desk.ledger.rows()] == ["b2"]
+    assert "route: could not apply b1" in capsys.readouterr().err
+
+
+def test_apply_each_names_a_conflict_with_its_project(tmp_path):
+    desk, cart = cart_desk(tmp_path)
+    write_brief(desk.root, "b1")
+    write_brief(cart, "b1", body="theirs")
+
+    failed = apply_each(desk, {"cart": ["b1"]})
+
+    assert failed["b1"].startswith("cart: FileExistsError:")
+
+
+def test_apply_without_commit_writes_the_copy_and_publishes_nothing(tmp_path):
+    target = published_root_queue(tmp_path)
+    desk = desk_routing_to(tmp_path, target)
+    write_brief(desk.root, "b1", body="shop work")
+
+    apply(desk, "shop", ["b1"], commit=False)
+
+    assert (target / "ready" / "b1.md").exists()
+    assert "ready/b1.md" not in committed_files(target, "origin/main")
+    assert events(desk) == [("b1", "copied")]
+
+
+def test_apply_to_a_published_queue_settles_the_brief_at_once(tmp_path):
+    target = published_root_queue(tmp_path)
+    desk = desk_routing_to(tmp_path, target)
+    write_brief(desk.root, "b1", body="shop work", tags=[])
+
+    apply(desk, "shop", ["b1"])
+
+    assert "ready/b1.md" in committed_files(target, "origin/main")
+    assert not (desk.root / "ready" / "b1.md").exists()
+    assert events(desk) == [("b1", "copied"), ("b1", "settled")]
+    pointer = (desk.root / POINTERS / "b1.md").read_text()
+    assert "routed-to: shop" in pointer
+    assert pointer.rstrip().endswith("/blob/main/ready/b1.md")
+
+
+def test_apply_to_an_unpublished_queue_says_so_and_waits_for_land(tmp_path, capsys):
+    desk, cart = cart_desk(tmp_path)
+    write_brief(desk.root, "b1")
+
+    apply(desk, "cart", ["b1"])
+
+    assert "route: cart did not publish b1; the next land retries" in capsys.readouterr().err
+    assert desk.ledger.pending()[0].id == "b1"
+
+
+def test_a_source_in_no_repository_has_nothing_to_commit(tmp_path):
+    root = make_queue(tmp_path, "plain")
+
+    assert commit_source("m", [root / "ready" / "b1.md"], root) is True
+
+
+def test_a_source_commit_names_paths_relative_to_the_source(tmp_path, monkeypatch):
+    source = published_root_queue(tmp_path, "src")
+    seen = []
+    monkeypatch.setattr(
+        route_apply.git_sync,
+        "sync_commit_and_push",
+        lambda message, root, ids=(), paths=(): seen.append(list(paths)) or True,
+    )
+
+    commit_source("m", [source / "ready" / "gone.md", source / ".routing" / "routed.jsonl"], source)
+
+    assert seen == [["ready/gone.md", ".routing/routed.jsonl"]]
+
+
+def test_settling_a_git_source_commits_the_deleted_brief_and_the_pointer(tmp_path):
+    target = published_root_queue(tmp_path, "shop")
+    source = published_root_queue(tmp_path, "src")
+    config = source / "tasks.toml"
+    config.write_text(config.read_text() + "\n" + route_block("shop", target, terms=["shop"]))
+    brief = write_brief(source, "b1", body="shop work", folder="parked")
+    brief.write_text(
+        brief.read_text().replace(
+            "status: parked", "parked_reason: waiting\nstatus: parked\nrevisit: 2027-01-01"
+        )
+    )
+    git(source, "add", "-A")
+    git(source, "commit", "-qm", "park b1")
+    desk = route_apply.Desk.of(source)
+
+    apply(desk, "shop", ["b1"])
+
+    assert not brief.exists()
+    shipped = committed_files(source)
+    assert "parked/b1.md" not in shipped
+    assert f"{POINTERS}/b1.md" in shipped and ".routing/routed.jsonl" in shipped
+    assert git(source, "status", "--porcelain", "--", "parked", POINTERS).stdout == ""
+
+
+def test_a_pointer_carries_the_requirements_of_the_brief_it_replaces(tmp_path):
+    target = published_root_queue(tmp_path)
+    row = RouteRow("b1", "ready/b1.md", "shop", str(target / "ready" / "b1.md"), "2026-12-01")
+    landing = Landing(target, "origin/main", "https://example.com/shop")
+
+    text = pointer_text(row, landing, {"requirements": "[R-1, R-2]"})
+
+    assert "requirements: [R-1, R-2]\n" in text
+    assert "routed-on: 2026-12-01" in text
+    assert "requirements" not in pointer_text(row, landing, {"requirements": "[]"})
+
+
+def test_a_brief_finished_in_its_source_closes_its_route_without_a_pointer(tmp_path):
+    desk, _ = cart_desk(tmp_path)
+    brief = write_brief(desk.root, "b1")
+    apply(desk, "cart", ["b1"])
+    brief.rename(desk.root / "done" / "b1.md")
+
+    closed = close_finished(desk)
+
+    assert [r.id for r in closed] == ["b1"]
+    assert events(desk) == [("b1", "copied"), ("b1", "closed")]
+    assert desk.ledger.pending() == [] and not (desk.root / POINTERS).exists()
+
+
+def test_a_closing_the_source_will_not_commit_is_rolled_back(tmp_path, monkeypatch):
+    desk, _ = cart_desk(tmp_path)
+    brief = write_brief(desk.root, "b1")
+    apply(desk, "cart", ["b1"])
+    brief.rename(desk.root / "done" / "b1.md")
+    monkeypatch.setattr(route_apply, "commit_source", lambda *a, **k: False)
+
+    with pytest.raises(RouteNotCommitted, match="did not commit the closing"):
+        close_finished(desk)
+
+    assert events(desk) == [("b1", "copied")]
+
+
+def test_a_settle_the_source_will_not_commit_restores_the_brief_and_the_ledger(
+    tmp_path, monkeypatch
+):
+    target = published_root_queue(tmp_path)
+    desk = desk_routing_to(tmp_path, target)
+    brief = write_brief(desk.root, "b1", body="shop work")
+    apply(desk, "shop", ["b1"], commit=False)
+    desk.ledger.append([])
+    git(target, "add", "-A")
+    git(target, "commit", "-qm", "copy")
+    git(target, "push", "-q", "origin", "main")
+    before = brief.read_text()
+    monkeypatch.setattr(route_apply, "commit_source", lambda *a, **k: False)
+
+    with pytest.raises(RouteNotCommitted, match="sources restored"):
+        settle(desk)
+
+    assert brief.read_text() == before
+    assert not (desk.root / POINTERS / "b1.md").exists()
+    assert events(desk) == [("b1", "copied")]
+    assert settle_quietly(desk) == []
+
+
+def test_settle_does_nothing_while_the_copy_has_not_landed(tmp_path):
+    desk, _ = cart_desk(tmp_path)
+    brief = write_brief(desk.root, "b1")
+    apply(desk, "cart", ["b1"])
+
+    assert settle(desk) == []
+
+    assert brief.exists()
+
+
+def test_land_publishes_a_copy_that_was_never_pushed_and_settles_it(tmp_path):
+    target = published_root_queue(tmp_path)
+    desk = desk_routing_to(tmp_path, target)
+    write_brief(desk.root, "b1", body="shop work")
+    apply(desk, "shop", ["b1"], commit=False)
+
+    assert land_routes(desk) == ["shop"]
+
+    assert "ready/b1.md" in committed_files(target, "origin/main")
+    assert events(desk)[-1] == ("b1", "settled")
+    assert not (desk.root / "ready" / "b1.md").exists()
+
+
+def test_land_remakes_a_copy_that_went_missing_from_its_source(tmp_path):
+    target = published_root_queue(tmp_path)
+    desk = desk_routing_to(tmp_path, target)
+    write_brief(desk.root, "b1", body="shop work")
+    apply(desk, "shop", ["b1"], commit=False)
+    (target / "ready" / "b1.md").unlink()
+
+    assert land_routes(desk) == ["shop"]
+
+    assert "ready/b1.md" in committed_files(target, "origin/main")
+
+
+def test_land_skips_a_route_the_queue_no_longer_declares(tmp_path):
+    desk, _ = cart_desk(tmp_path)
+    write_brief(desk.root, "b1")
+    apply(desk, "cart", ["b1"])
+    config = desk.root / "tasks.toml"
+    config.write_text(config.read_text().split("[[route]]")[0])
+    fresh = route_apply.Desk.of(desk.root)
+
+    assert land_routes(fresh) == []
+
+
+def test_the_ledger_is_one_json_object_per_line(tmp_path):
+    desk, _ = cart_desk(tmp_path)
+    write_brief(desk.root, "b1")
+    apply(desk, "cart", ["b1"])
+
+    rows = [json.loads(line) for line in desk.ledger.log.read_text().splitlines()]
+
+    assert [r["id"] for r in rows] == ["b1"] and rows[0]["event"] == "copied"

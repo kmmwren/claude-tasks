@@ -205,10 +205,10 @@ class Quality:
 
     def routed(self, brief: InboxBrief) -> InboxBrief:
         """The brief with the `domain` the router gave it, if it had none."""
-        placement = self.plan.moves.get(brief.id) if self.plan else None
-        if brief.fields.get(DOMAIN) or placement is None:
+        project = self.plan.moves.get(brief.id) if self.plan else None
+        if brief.fields.get(DOMAIN) or project is None:
             return brief
-        return brief.with_field(DOMAIN, placement.project)
+        return brief.with_field(DOMAIN, project)
 
     def vet(self, promotions: Sequence[Promotion]) -> Vetted:
         """The promotions with no defect, each routed, and the findings for those held back."""

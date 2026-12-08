@@ -1,0 +1,184 @@
+"""
+route_state.py: what routing remembers, under the queue it routes out of.
+
+<queue>/.routing/routed.jsonl is the change-only record of every route: a brief is copied first and
+settled once its copy has landed. <queue>/.routing/decisions.json holds the verdict on each judged
+brief against its content digest, so a brief is judged once per change. <queue>/routed/<id>.md is
+the pointer left where a settled brief was.
+"""
+
+import contextlib
+import dataclasses
+import json
+import pathlib
+from collections.abc import Iterable, Iterator
+
+from _concurrency import atomic_write, exclusive_lock
+from route_config import RouteTable
+from route_score import Candidate
+from transition import find_brief
+
+STATE_DIR = ".routing"
+POINTERS = "routed"
+GENERIC = "generic"  # the verdict that leaves a brief where it is
+ALERTED = "alerted"  # the judge could not place it, so the owner was told
+ENDING = ("settled", "closed", "recalled")
+LOCK_WAIT_S = 60.0
+
+
+class LedgerBusy(RuntimeError):
+    """Another run holds the lock this one needs."""
+
+
+class Refused(ValueError):
+    """A routing request that cannot be carried out as asked; the message says why."""
+
+
+class RouteNotCommitted(RuntimeError):
+    """The source queue would not commit a change, so it was rolled back."""
+
+
+@dataclasses.dataclass(frozen=True)
+class RouteRow:
+    """One change-only row of routed.jsonl."""
+
+    id: str
+    source: str
+    project: str
+    to: str
+    date: str
+    event: str = "copied"
+
+    @classmethod
+    def of(cls, row: dict[str, str]) -> "RouteRow":
+        return cls(
+            row["id"],
+            row["from"],
+            row["project"],
+            row["to"],
+            row["date"],
+            row.get("event", "copied"),
+        )
+
+    def row(self) -> dict[str, str]:
+        return {
+            "id": self.id,
+            "from": self.source,
+            "project": self.project,
+            "to": self.to,
+            "date": self.date,
+            "event": self.event,
+        }
+
+    @property
+    def queue(self) -> pathlib.Path:
+        """The project queue holding the copy, whichever status folder the copy sits in."""
+        return pathlib.Path(self.to).parent.parent
+
+    def current(self, root: pathlib.Path) -> pathlib.Path:
+        """Where the brief sits under `root` now, since enrichment moves it out of the recorded folder.
+
+        A brief found nowhere keeps the recorded path, so it is skipped and retried.
+        """
+        return find_brief(self.id, root) or root / self.source
+
+    def finished(self, root: pathlib.Path) -> bool:
+        found = self.current(root)
+        return found.exists() and found.parent.name == "done"
+
+    def ended(self, event: str, today: str) -> "RouteRow":
+        return dataclasses.replace(self, date=today, event=event)
+
+
+def pending_of(rows: Iterable[RouteRow]) -> list[RouteRow]:
+    """Routes copied and not yet ended; a copy made after an ending (a brief routed again once recalled) is pending."""
+    open_: dict[tuple[str, str], RouteRow] = {}
+    for r in rows:
+        if r.event in ENDING:
+            open_.pop((r.id, r.to), None)
+        else:
+            open_[(r.id, r.to)] = r
+    return list(open_.values())
+
+
+class Ledger:
+    def __init__(self, root: pathlib.Path) -> None:
+        self.root = root
+        self.dir = root / STATE_DIR
+        self.log = self.dir / "routed.jsonl"
+
+    def rows(self) -> list[RouteRow]:
+        if not self.log.exists():
+            return []
+        return [RouteRow.of(json.loads(line)) for line in self.log.read_text().splitlines() if line]
+
+    def pending(self) -> list[RouteRow]:
+        return pending_of(self.rows())
+
+    def append(self, rows: Iterable[RouteRow]) -> None:
+        self.dir.mkdir(exist_ok=True)
+        with self.log.open("a") as fh:
+            fh.writelines(json.dumps(r.row()) + "\n" for r in rows)
+
+    def retract(self, rows: Iterable[RouteRow]) -> None:
+        """Removes exactly these rows, so a rollback never erases a row another writer added since."""
+        drop = [json.dumps(r.row()) for r in rows]
+        kept = []
+        for line in self.log.read_text().splitlines():
+            if line in drop:
+                drop.remove(line)
+            else:
+                kept.append(line)
+        self.log.write_text("".join(line + "\n" for line in kept))
+
+    @contextlib.contextmanager
+    def locked(self, name: str = "routed", wait: float = LOCK_WAIT_S) -> Iterator[None]:
+        """Hold the lock `name`; LedgerBusy when it stays held past `wait`."""
+        self.dir.mkdir(exist_ok=True)
+        with exclusive_lock(self.dir / f"{name}.lock", timeout=wait, poll=0.05) as held:
+            if not held:
+                raise LedgerBusy(f"{name} is being written by another run")
+            yield
+
+
+class Decisions:
+    def __init__(self, root: pathlib.Path) -> None:
+        self.path = root / STATE_DIR / "decisions.json"
+
+    def load(self) -> dict[str, dict[str, str]]:
+        try:
+            stored = json.loads(self.path.read_text())
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(stored, dict):
+            return {}
+        return {i: d for i, d in stored.items() if isinstance(d, dict)}
+
+    def judged(self, candidate: Candidate) -> bool:
+        """True when this exact content was already decided."""
+        return self.load().get(candidate.id, {}).get("digest") == candidate.digest
+
+    def record(self, decisions: Iterable[tuple[Candidate, str]]) -> None:
+        fresh = {c.id: {"verdict": verdict, "digest": c.digest} for c, verdict in decisions}
+        if fresh:
+            atomic_write(self.path, json.dumps({**self.load(), **fresh}, indent=1) + "\n")
+
+    def alerted(self) -> set[str]:
+        return {i for i, d in self.load().items() if d.get("verdict") == ALERTED}
+
+
+@dataclasses.dataclass(frozen=True)
+class Desk:
+    """A queue's routing: what it declares, what it has routed and what it has decided."""
+
+    root: pathlib.Path
+    table: RouteTable
+    ledger: Ledger
+    decisions: Decisions
+
+    @classmethod
+    def of(cls, root: pathlib.Path) -> "Desk":
+        return cls(root, RouteTable.from_queue(root), Ledger(root), Decisions(root))
+
+    def pointer(self, row: RouteRow) -> pathlib.Path:
+        return self.root / POINTERS / f"{row.id}.md"

@@ -1,0 +1,274 @@
+import pathlib
+import sys
+
+import git_sync
+import host_land
+import pytest
+from route_config import Mode, Route
+from route_deliver import (
+    Copy,
+    Direct,
+    Host,
+    Run,
+    delivery_for,
+    log_line,
+    materialise,
+    relative_to,
+    tagged,
+)
+from route_score import Candidate
+from route_state import RouteRow
+
+from tests.route_helpers import make_queue, published_root_queue, write_brief
+from tests.test_git_sync import committed_files, git
+
+TODAY = "2026-12-08"
+
+
+def route_to(queue: pathlib.Path, **fields) -> Route:
+    return Route("shop", queue, **fields)
+
+
+def candidate(root: pathlib.Path, brief_id: str = "b1", **fields) -> Candidate:
+    found = Candidate.read(write_brief(root, brief_id, **fields))
+    assert found is not None
+    return found
+
+
+def python_step(code: str) -> tuple[str, ...]:
+    return (sys.executable, "-c", code)
+
+
+def appends(name: str, then_exit: int = 0) -> tuple[str, ...]:
+    """A step that records its name in `steps.log` in the queue it runs in."""
+    return python_step(
+        f"import sys; open('steps.log', 'a').write('{name}\\n'); sys.exit({then_exit})"
+    )
+
+
+def steps_run(queue: pathlib.Path) -> list[str]:
+    log = queue / "steps.log"
+    return log.read_text().split() if log.exists() else []
+
+
+def test_paths_are_named_relative_to_the_queue(tmp_path):
+    paths = [tmp_path / "parked" / "a.md", tmp_path / "ready" / "b.md"]
+
+    assert relative_to(tmp_path, paths) == ["parked/a.md", "ready/b.md"]
+
+
+def test_the_log_line_names_where_the_brief_came_from(tmp_path):
+    found = candidate(make_queue(tmp_path, "src"), "b1", folder="parked")
+
+    assert log_line(found, "shop", TODAY) == (
+        f"\n{TODAY}: routed from parked/b1.md into project shop.\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("---\nid: a\n---\nbody\n", "---\nid: a\nmilestone: m1\n---\nbody\n"),
+        ("no frontmatter\n", "---\nmilestone: m1\n---\nno frontmatter\n"),
+        ("---\nid: a\nmilestone: m0\n---\nbody\n", "---\nid: a\nmilestone: m0\n---\nbody\n"),
+        ("---\nid: a\nmilestone:\n---\nbody\n", "---\nid: a\nmilestone: m1\n---\nbody\n"),
+        ("---\nmilestone: # none yet\nid: a\n---\nb\n", "---\nid: a\nmilestone: m1\n---\nb\n"),
+    ],
+)
+def test_a_milestone_is_added_unless_the_brief_names_one(text, expected):
+    assert tagged(text, "m1") == expected
+
+
+def test_no_milestone_leaves_the_text_alone():
+    assert tagged("---\nid: a\n---\nbody\n", "") == "---\nid: a\n---\nbody\n"
+
+
+def test_a_copy_lands_in_the_same_folder_of_the_route_queue(tmp_path):
+    source, queue = make_queue(tmp_path, "src"), make_queue(tmp_path, "dst")
+    brief = candidate(source, "b1", folder="parked", body="the work")
+
+    copy = Copy.of(brief, route_to(queue, milestone="m1"), TODAY)
+    copy.write()
+
+    assert copy.target == queue / "parked" / "b1.md"
+    written = copy.target.read_text()
+    assert "milestone: m1" in written and "the work" in written
+    assert written.endswith(f"\n{TODAY}: routed from parked/b1.md into project shop.\n")
+
+
+def test_a_copy_never_overwrites_the_projects_own_file(tmp_path):
+    source, queue = make_queue(tmp_path, "src"), make_queue(tmp_path, "dst")
+    brief = candidate(source)
+    theirs = write_brief(queue, "b1", body="their own work")
+
+    with pytest.raises(FileExistsError, match="b1 not moved"):
+        Copy.of(brief, route_to(queue), TODAY).write()
+
+    assert "their own work" in theirs.read_text()
+
+
+def test_a_copy_made_on_an_earlier_day_still_stands_but_an_edited_one_does_not(tmp_path):
+    source, queue = make_queue(tmp_path, "src"), make_queue(tmp_path, "dst")
+    brief = candidate(source)
+    Copy.of(brief, route_to(queue), "2026-01-01").write()
+    again = Copy.of(brief, route_to(queue), TODAY)
+
+    assert again.stands()
+
+    again.target.write_text(again.target.read_text().replace("b1", "edited"))
+    assert not again.stands()
+
+
+def test_a_step_reports_its_output_tail_and_whether_it_passed(tmp_path):
+    passed = Run.of(python_step("print('fine')"), tmp_path)
+    failed = Run.of(
+        python_step("import sys; print('broke', file=sys.stderr); sys.exit(3)"), tmp_path
+    )
+
+    assert (passed.ok, passed.tail) == (True, "fine")
+    assert (failed.ok, failed.tail) == (False, "broke")
+
+
+def test_a_step_that_cannot_start_fails_with_the_reason(tmp_path):
+    run = Run.of(("/no/such/command",), tmp_path)
+
+    assert not run.ok and run.tail.startswith("FileNotFoundError")
+
+
+def test_a_step_that_times_out_fails(tmp_path, monkeypatch):
+    monkeypatch.setattr("route_deliver.STEP_TIMEOUT_S", 0.2)
+
+    run = Run.of(python_step("import time; time.sleep(5)"), tmp_path)
+
+    assert not run.ok and run.tail.startswith("TimeoutExpired")
+
+
+def test_the_route_mode_picks_the_delivery(tmp_path):
+    assert isinstance(delivery_for(route_to(tmp_path)), Direct)
+    assert isinstance(delivery_for(route_to(tmp_path, mode=Mode.HOST)), Host)
+
+
+def test_a_direct_delivery_commits_and_pushes_a_git_published_queue(tmp_path):
+    queue = published_root_queue(tmp_path)
+    brief = candidate(make_queue(tmp_path, "src"), body="ship it")
+    copy = Copy.of(brief, route_to(queue), TODAY)
+    copy.write()
+
+    assert delivery_for(route_to(queue)).at_apply([copy.target], "route: copying b1") is True
+
+    assert "ready/b1.md" in committed_files(queue, "origin/main")
+    assert git(queue, "log", "-1", "--format=%s", "origin/main").stdout.strip() == (
+        "route: copying b1"
+    )
+
+
+def test_a_deleted_parked_source_is_committed_by_its_path_relative_to_the_queue(
+    tmp_path, monkeypatch
+):
+    queue = make_queue(tmp_path, "dst")
+    seen = {}
+
+    def fake(message, root, ids=(), paths=()):
+        seen.update(root=root, paths=list(paths))
+        return True
+
+    monkeypatch.setattr(git_sync, "sync_commit_and_push", fake)
+
+    assert Direct(route_to(queue)).publish([queue / "parked" / "b1.md"], "m")
+
+    assert seen == {"root": queue, "paths": ["parked/b1.md"]}
+
+
+def test_a_deleted_brief_in_parked_stays_in_the_commit_scope(tmp_path):
+    queue = published_root_queue(tmp_path)
+    gone = write_brief(queue, "old", folder="parked")
+    git(queue, "add", "-A")
+    git(queue, "commit", "-qm", "park old")
+    gone.unlink()
+
+    assert Direct(route_to(queue)).publish([gone], "route: recall old")
+
+    assert "parked/old.md" not in committed_files(queue, "origin/main")
+
+
+def test_a_queue_in_no_repository_publishes_nothing(tmp_path):
+    queue = make_queue(tmp_path, "dst")
+
+    assert Direct(route_to(queue)).publish([queue / "ready" / "b1.md"], "m") is False
+
+
+def test_a_host_delivery_leaves_the_copy_for_land(tmp_path, monkeypatch):
+    monkeypatch.setattr(host_land, "land_host_queue", lambda *a, **k: pytest.fail("landed early"))
+
+    assert Host(route_to(tmp_path, mode=Mode.HOST)).at_apply([tmp_path / "b.md"], "m") is True
+
+
+def test_a_host_publish_runs_refresh_gate_then_land_in_order(tmp_path):
+    route = route_to(
+        tmp_path,
+        mode=Mode.HOST,
+        refresh=appends("refresh"),
+        gate=appends("gate"),
+        land=appends("land"),
+    )
+
+    assert Host(route).publish([tmp_path / "b.md"], "m") is True
+
+    assert steps_run(tmp_path) == ["refresh", "gate", "land"]
+
+
+def test_a_failing_gate_stops_the_landing_and_says_so(tmp_path, capsys):
+    route = route_to(
+        tmp_path,
+        mode=Mode.HOST,
+        refresh=appends("refresh"),
+        gate=appends("gate", 1),
+        land=appends("land"),
+    )
+
+    assert Host(route).publish([tmp_path / "b.md"], "m") is False
+
+    assert steps_run(tmp_path) == ["refresh", "gate"]
+    assert "route: shop gate failed" in capsys.readouterr().err
+
+
+def test_a_host_route_with_no_land_command_lands_the_host_queue(tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(
+        host_land, "land_host_queue", lambda root, message: seen.append((root, message)) or True
+    )
+    route = route_to(tmp_path, mode=Mode.HOST, gate=appends("gate"))
+
+    assert Host(route).publish([tmp_path / "b.md"], "route: landing 1 brief(s)") is True
+
+    assert seen == [(tmp_path, "route: landing 1 brief(s)")]
+    assert steps_run(tmp_path) == ["gate"]
+
+
+def test_a_missing_copy_is_remade_from_its_source_where_the_row_recorded_it(tmp_path):
+    source, queue = make_queue(tmp_path, "src"), make_queue(tmp_path, "dst")
+    write_brief(source, "b1", body="fix me")
+    target = queue / "ready" / "b1.md"
+    row = RouteRow("b1", "ready/b1.md", "shop", str(target), TODAY)
+
+    assert materialise(route_to(queue), [row], source) == [target]
+
+    assert "fix me" in target.read_text()
+
+
+def test_a_copy_already_there_is_kept_untouched(tmp_path):
+    source, queue = make_queue(tmp_path, "src"), make_queue(tmp_path, "dst")
+    write_brief(source, "b1", body="from the source")
+    target = write_brief(queue, "b1", body="edited in the project")
+    row = RouteRow("b1", "ready/b1.md", "shop", str(target), TODAY)
+
+    assert materialise(route_to(queue), [row], source) == [target]
+
+    assert "edited in the project" in target.read_text()
+
+
+def test_a_row_whose_source_and_copy_are_both_gone_is_skipped(tmp_path):
+    source, queue = make_queue(tmp_path, "src"), make_queue(tmp_path, "dst")
+    row = RouteRow("b1", "ready/b1.md", "shop", str(queue / "ready" / "b1.md"), TODAY)
+
+    assert materialise(route_to(queue), [row], source) == []

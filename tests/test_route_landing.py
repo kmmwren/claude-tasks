@@ -1,0 +1,115 @@
+import pathlib
+import subprocess
+
+import init_queue
+from route_landing import Landing, web_url
+
+from tests.route_helpers import QUEUE_DIR, publish, published_queue, write_brief
+from tests.test_git_sync import git
+
+
+def clone_of(queue: pathlib.Path) -> pathlib.Path:
+    return queue.parent
+
+
+def test_the_web_url_has_no_credentials_and_no_git_suffix():
+    assert web_url("git@github.com:org/repo.git") == "https://github.com/org/repo"
+    assert web_url("https://user:token@github.com/org/repo.git") == "https://github.com/org/repo"
+    assert web_url("https://github.com/org/repo") == "https://github.com/org/repo"
+
+
+def test_a_directory_outside_any_repository_has_no_landing(tmp_path):
+    assert Landing.of(tmp_path) is None
+
+
+def test_a_repository_with_no_upstream_has_no_landing(tmp_path):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+
+    assert Landing.of(tmp_path) is None
+
+
+def test_a_copy_not_yet_pushed_has_not_landed(tmp_path):
+    queue = published_queue(tmp_path)
+    landing = Landing.of(queue)
+    assert landing is not None
+    copy = write_brief(queue, "b1")
+
+    assert not landing.holds(copy)
+
+    git(clone_of(queue), "add", "-A")
+    git(clone_of(queue), "commit", "-qm", "local only")
+    assert not Landing.of(queue).holds(copy)
+
+
+def test_a_pushed_copy_has_landed_and_its_text_is_readable(tmp_path):
+    queue = published_queue(tmp_path)
+    copy = write_brief(queue, "b1", body="hello")
+    publish(clone_of(queue), "add b1")
+
+    landing = Landing.of(queue)
+
+    assert landing is not None and landing.upstream == "origin/main"
+    assert landing.holds(copy)
+    assert landing.landed_path(copy) == f"{QUEUE_DIR}/ready/b1.md"
+    assert landing.read(landing.landed_path(copy)) == copy.read_text()
+
+
+def test_the_copy_is_found_in_the_folder_the_queue_moved_it_to(tmp_path):
+    queue = published_queue(tmp_path)
+    copy = write_brief(queue, "b1")
+    publish(clone_of(queue), "add b1")
+    git(clone_of(queue), "mv", f"{QUEUE_DIR}/ready/b1.md", f"{QUEUE_DIR}/done/b1.md")
+    publish(clone_of(queue), "finish b1")
+
+    landing = Landing.of(queue)
+
+    assert landing is not None and landing.holds(copy)
+    assert landing.landed_path(copy) == f"{QUEUE_DIR}/done/b1.md"
+
+
+def test_a_brief_the_upstream_lacks_is_not_held_and_has_no_text(tmp_path):
+    queue = published_queue(tmp_path)
+    landing = Landing.of(queue)
+    assert landing is not None
+
+    assert landing.landed_path(queue / "ready" / "absent.md") is None
+    assert landing.read(f"{QUEUE_DIR}/ready/absent.md") is None
+
+
+def test_a_copy_pushed_by_another_clone_is_seen_after_the_fetch(tmp_path):
+    queue = published_queue(tmp_path)
+    copy = queue / "ready" / "b1.md"
+    other = tmp_path / "other"
+    subprocess.run(["git", "clone", "-q", str(tmp_path / "remote"), str(other)], check=True)
+    for key, value in (("user.email", "t@t.t"), ("user.name", "t"), ("commit.gpgsign", "false")):
+        git(other, "config", key, value)
+    write_brief(other / QUEUE_DIR, "b1")
+    publish(other, "add b1 elsewhere")
+
+    landing = Landing.of(queue)
+
+    assert landing is not None and landing.holds(copy)
+
+
+def test_the_url_points_at_the_landed_file_on_the_upstream_branch(tmp_path):
+    queue = published_queue(tmp_path)
+    copy = write_brief(queue, "b1")
+    publish(clone_of(queue), "add b1")
+    landing = Landing.of(queue)
+    assert landing is not None
+
+    browsable = Landing(landing.top, landing.upstream, "https://example.com/org/shop")
+
+    assert browsable.url(copy) == f"https://example.com/org/shop/blob/main/{QUEUE_DIR}/ready/b1.md"
+
+
+def test_a_queue_at_the_repository_root_is_found_by_its_own_paths(tmp_path):
+    queue = published_queue(tmp_path)
+    clone = clone_of(queue)
+    init_queue.init_queue(clone, name="root-queue")
+    copy = write_brief(clone, "r1")
+    publish(clone, "root queue")
+
+    landing = Landing.of(clone)
+
+    assert landing is not None and landing.landed_path(copy) == "ready/r1.md"

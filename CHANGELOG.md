@@ -35,6 +35,12 @@
   `/claude-tasks:action-task <id> <id> ...` command for the handed-off briefs, so the successor claims and
   dispatches them in a single message instead of one at a time; a brief id the downstream Stop gate cannot
   parse is printed as its own single-item command so it cannot break the batch.
+- **Routing runs in the plugin, configured in `tasks.toml`.** A `[routing]` section and `[[route]]` tables
+  declare the project queues a queue routes into; `route.py` (`plan`, `apply`, `tick`, ...) and the `route_*`
+  modules replace the external router command. Triage routes in-process and starts `route.py land` detached,
+  hygiene runs `route.py tick` (judge in the judgement phase), and `$CLAUDE_TASKS_ROUTER` is gone. A queue with
+  no `[[route]]` tables routes nothing and warns nothing. Alert text names the operator, not a person, and
+  says why a brief was left unplaced. See docs/design.md, "Project routing".
 - **The commit backstop enforces the same basis as `move_brief`.** `DoneBackstop` returns, to the folder it
   came from, a brief newly filed in done/ with an open criterion or with no criteria and no `closed_reason:`
   that stands without them (`criteria` does not), and a brief newly filed in parked/ with no `parked_reason:`

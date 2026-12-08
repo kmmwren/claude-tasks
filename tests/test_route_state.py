@@ -1,0 +1,208 @@
+import json
+
+import pytest
+from route_score import Candidate
+from route_state import (
+    ALERTED,
+    GENERIC,
+    Decisions,
+    Desk,
+    Ledger,
+    LedgerBusy,
+    RouteRow,
+    pending_of,
+)
+
+from tests.route_helpers import make_queue, write_brief
+
+
+def row(
+    brief_id: str = "b1", to: str = "ready/b1.md", event: str = "copied", date: str = "2026-12-01"
+) -> RouteRow:
+    return RouteRow(brief_id, f"ready/{brief_id}.md", "checkout", to, date, event)
+
+
+def read(root, brief_id="b1") -> Candidate:
+    found = Candidate.read(root / "ready" / f"{brief_id}.md")
+    assert found is not None
+    return found
+
+
+def test_a_row_survives_the_jsonl_round_trip():
+    original = row(event="settled")
+
+    assert RouteRow.of(json.loads(json.dumps(original.row()))) == original
+
+
+def test_a_stored_row_without_an_event_reads_as_copied():
+    stored = {"id": "b1", "from": "ready/b1.md", "project": "p", "to": "t", "date": "d"}
+
+    assert RouteRow.of(stored).event == "copied"
+
+
+def test_a_copy_is_pending_until_an_ending_row_follows():
+    assert pending_of([row()]) == [row()]
+    for ending in ("settled", "closed", "recalled"):
+        assert pending_of([row(), row(event=ending)]) == []
+
+
+def test_an_ending_closes_only_its_own_brief_and_target():
+    rows = [row("a"), row("b"), row("a", to="other", event="copied"), row("a", event="settled")]
+
+    assert [(r.id, r.to) for r in pending_of(rows)] == [("b", "ready/b1.md"), ("a", "other")]
+
+
+def test_a_brief_routed_again_after_a_recall_is_pending():
+    rows = [row(), row(event="recalled"), row(date="2026-12-05")]
+
+    assert pending_of(rows) == [row(date="2026-12-05")]
+
+
+def test_the_ledger_appends_and_reads_rows_back(tmp_path):
+    root = make_queue(tmp_path, "src")
+    ledger = Ledger(root)
+
+    assert ledger.rows() == [] and ledger.pending() == []
+    ledger.append([row("a"), row("b")])
+    ledger.append([row("a", event="settled")])
+
+    assert [(r.id, r.event) for r in ledger.rows()] == [
+        ("a", "copied"),
+        ("b", "copied"),
+        ("a", "settled"),
+    ]
+    assert [r.id for r in ledger.pending()] == ["b"]
+
+
+def test_retract_removes_exactly_the_rows_given_and_keeps_later_writers_rows(tmp_path):
+    ledger = Ledger(make_queue(tmp_path, "src"))
+    ledger.append([row("a"), row("b")])
+    ledger.append([row("c")])
+
+    ledger.retract([row("b")])
+
+    assert [r.id for r in ledger.rows()] == ["a", "c"]
+
+
+def test_retract_removes_one_of_two_identical_rows(tmp_path):
+    ledger = Ledger(make_queue(tmp_path, "src"))
+    ledger.append([row("a"), row("a")])
+
+    ledger.retract([row("a")])
+
+    assert len(ledger.rows()) == 1
+
+
+def test_the_ledger_lock_is_busy_while_another_run_holds_it(tmp_path):
+    ledger = Ledger(make_queue(tmp_path, "src"))
+
+    with ledger.locked():
+        with pytest.raises(LedgerBusy, match="routed"):
+            with ledger.locked(wait=0.1):
+                pass
+        with ledger.locked("other", wait=0.1):
+            pass
+    with ledger.locked(wait=0.1):
+        pass
+
+
+def test_a_brief_found_in_another_folder_is_followed(tmp_path):
+    root = make_queue(tmp_path, "src")
+    moved = write_brief(root, "b1", folder="blocked")
+
+    assert row().current(root) == moved
+    assert not row().finished(root)
+
+
+def test_a_brief_in_done_is_finished(tmp_path):
+    root = make_queue(tmp_path, "src")
+    write_brief(root, "b1", folder="done")
+
+    assert row().finished(root)
+
+
+def test_a_brief_found_nowhere_keeps_its_recorded_path_and_is_not_finished(tmp_path):
+    root = make_queue(tmp_path, "src")
+
+    assert row().current(root) == root / "ready" / "b1.md"
+    assert not row().finished(root)
+
+
+def test_ended_stamps_the_event_and_date_without_touching_the_original():
+    original = row()
+
+    ended = original.ended("closed", "2026-12-08")
+
+    assert (ended.event, ended.date, ended.id) == ("closed", "2026-12-08", "b1")
+    assert original.event == "copied"
+
+
+def test_a_brief_is_judged_only_at_the_content_that_was_decided(tmp_path):
+    root = make_queue(tmp_path, "src")
+    write_brief(root, "b1", body="one")
+    decisions = Decisions(root)
+
+    assert not decisions.judged(read(root))
+    decisions.record([(read(root), GENERIC)])
+    assert decisions.judged(read(root))
+
+    write_brief(root, "b1", body="edited")
+    assert not decisions.judged(read(root))
+
+
+def test_recording_keeps_earlier_decisions_and_replaces_a_briefs_own(tmp_path):
+    root = make_queue(tmp_path, "src")
+    write_brief(root, "a")
+    write_brief(root, "b")
+    decisions = Decisions(root)
+
+    decisions.record([(read(root, "a"), GENERIC)])
+    decisions.record([(read(root, "b"), ALERTED), (read(root, "a"), "checkout")])
+
+    stored = decisions.load()
+    assert stored["a"]["verdict"] == "checkout" and stored["b"]["verdict"] == ALERTED
+    assert decisions.alerted() == {"b"}
+
+
+def test_recording_nothing_writes_nothing(tmp_path):
+    root = make_queue(tmp_path, "src")
+
+    Decisions(root).record([])
+
+    assert not Decisions(root).path.exists()
+
+
+def test_an_unreadable_decisions_file_reads_as_none_decided(tmp_path):
+    root = make_queue(tmp_path, "src")
+    write_brief(root, "b1")
+    decisions = Decisions(root)
+    decisions.path.parent.mkdir()
+    decisions.path.write_text("{not json")
+
+    assert decisions.load() == {}
+    assert not decisions.judged(read(root))
+
+
+def test_a_desk_gathers_the_queues_routing_state(tmp_path):
+    target = make_queue(tmp_path, "checkout")
+    source = make_queue(tmp_path, "src", f'[[route]]\nproject = "checkout"\nqueue = "{target}"\n')
+
+    desk = Desk.of(source)
+
+    assert [r.project for r in desk.table.routes] == ["checkout"]
+    assert desk.pointer(row()) == source / "routed" / "b1.md"
+    assert desk.ledger.root == source
+
+
+@pytest.mark.parametrize("stored", ["[1, 2]", '"text"', '{"b1": "oops"}'])
+def test_a_decisions_file_of_the_wrong_shape_reads_as_none_decided(tmp_path, stored):
+    root = make_queue(tmp_path, "src")
+    write_brief(root, "b1")
+    decisions = Decisions(root)
+    decisions.path.parent.mkdir()
+    decisions.path.write_text(stored)
+
+    assert not decisions.judged(read(root, "b1"))
+    assert decisions.alerted() == set()
+    decisions.record([(read(root, "b1"), GENERIC)])
+    assert decisions.judged(read(root, "b1"))

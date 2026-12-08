@@ -32,6 +32,12 @@ class AlertReason(enum.StrEnum):
     STALE = "stale needs-info"
     DROP = "model-suggested drop"
     UNCLOSABLE = "close refused"
+    UNPLACED = "no route placed it"
+
+
+REASON_NOTES = {
+    AlertReason.UNPLACED: " the brief matched no project, or the judge was unsure",
+}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -74,8 +80,8 @@ def refusal_alerts(refused: Sequence[Attempt]) -> list[Alert]:
 class AlertLedger:
     """When each flagged brief was last alerted, so a standing flag is not raised every run."""
 
-    def __init__(self, root: pathlib.Path) -> None:
-        self.path = root / ALERT_STATE
+    def __init__(self, root: pathlib.Path, state: str = ALERT_STATE) -> None:
+        self.path = root / state
         self.raised = self._load()
 
     def _load(self) -> dict[str, datetime.date]:
@@ -116,14 +122,14 @@ class AlertLedger:
 def alert_text(alerts: Sequence[Alert], stale_days: int) -> str:
     """One message for the whole run: a count, then each brief by reason with its id and title."""
     lines = [
-        f"Tell Katherine, she decides (she may be away, so keep it on the ledger until she answers): "
-        f"inbox triage found {len(alerts)} briefs that need her call. Each is left where it is; "
+        f"Tell the operator (they may be away, so keep it on the ledger until they answer): "
+        f"inbox triage found {len(alerts)} briefs that need a decision. Each is left where it is; "
         f"none was moved. Raised again after {stale_days} more days."
     ]
     for reason in AlertReason:
         group = [a for a in alerts if a.reason is reason]
         if group:
-            lines.append(f"{reason} ({len(group)}):")
+            lines.append(f"{reason} ({len(group)}){REASON_NOTES.get(reason, '')}:")
             lines += [f"- {a.brief_id}: {a.title} ({a.detail})" for a in group]
     return "\n".join(lines)
 

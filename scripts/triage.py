@@ -90,9 +90,9 @@ from triage_quality import Finding, Quality, recheck
 from triage_questions import Poster, question_store, store_poster, unposted
 from triage_route import (
     Decision,
+    InProcessRouter,
     PlanOnce,
     Router,
-    RouterCli,
     routes_by_project,
     routes_plan,
 )
@@ -704,7 +704,7 @@ def _options(args: argparse.Namespace, root: pathlib.Path) -> Options:
         rules=CloseRules.load(root),
         states=states,
         notify=session_alert_notifier(),
-        router=RouterCli.configured(),
+        router=InProcessRouter(root),
         ask=store_poster(),
     )
 

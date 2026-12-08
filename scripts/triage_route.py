@@ -1,18 +1,17 @@
 #!/usr/bin/env python3
 """
-triage_route.py: ask the project router whether a just-promoted brief belongs to a project.
+triage_route.py: ask the queue's own routes whether a just-promoted brief belongs to a project.
 
-Her words (capture-stays-fast-hygiene-runs-async, 2026-11-17): "I agree with the project routing
-going from inbox to ready and ideally also routing for inbox". Routing therefore runs here, in the
-async triage at promotion, and never in the capture path. The router owns the scoring, the registry
-and the move; this module only reads its `plan` and calls its `apply`, so there is one router.
+Routing runs here, in the async triage at promotion, and never in the capture path, so capture stays
+a plain write. The route modules own the scoring, the registry and the move (`route.py` is their
+command line); this module reads their plan and applies it in-process, so there is one router.
 
-A brief the router places in a project queue is routed, whatever the queue's mode: a pr-mode
-queue lands by `make ship`, which `router.py land` runs, so no pull request is opened or waited
-on. Triage starts the land detached and returns while it runs. A brief the router cannot place
-stays in the general queue, where the router's own judge decides and alerts on it. Triage never
-loses work (2026-11-17): nothing is dropped or parked silently, and a router that is absent or
-fails leaves every brief where it is.
+A brief the router places in a project queue is routed, whatever that route's mode: a host-mode
+route lands by the command its `[[route]]` declares, which `route.py land` runs, so no pull request
+is opened or waited on. Triage starts the land detached and returns while it runs. A brief the router
+cannot place stays in the general queue, where the judge decides and alerts on it. Triage never loses
+work: nothing is dropped or parked silently, and a router that fails leaves every brief where it is.
+A queue that declares no `[[route]]` tables routes nothing and says nothing.
 
 Stdlib only.
 """
@@ -20,22 +19,21 @@ Stdlib only.
 import dataclasses
 import enum
 import functools
-import json
 import os
 import pathlib
-import subprocess
 import sys
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Protocol
 
-from _paths import warn
+from _paths import ENV_VAR, warn
 from headless import spawn_detached
+from route_apply import APPLY_ERRORS, apply
+from route_plan import Plan, plan
+from route_state import Desk
 from triage_brief import InboxBrief
 
-ROUTER_ENV = "CLAUDE_TASKS_ROUTER"
-ROUTER_SCRIPT = pathlib.Path.home() / ".claude" / "tools" / "project-coordinator" / "router.py"
+ROUTE_SCRIPT = pathlib.Path(__file__).resolve().with_name("route.py")
 ROUTER_LOG = pathlib.Path.home() / ".claude" / "logs" / "claude-tasks-router.log"
-ROUTER_TIMEOUT_S = 300
 
 
 class Outcome(enum.StrEnum):
@@ -58,30 +56,25 @@ class Decision:
 
 
 @dataclasses.dataclass(frozen=True)
-class Placement:
-    project: str
-    queue_mode: str
-
-
-@dataclasses.dataclass(frozen=True)
 class RouterPlan:
-    """The router's `plan` output, keyed by brief id: the briefs it would move and the ones it is unsure of."""
+    """The routing plan keyed by brief id: the project each brief would move to and the ones it is unsure of."""
 
-    moves: Mapping[str, Placement]
+    moves: Mapping[str, str]
     ambiguous: Mapping[str, tuple[str, ...]]
 
     @classmethod
-    def parse(cls, text: str) -> "RouterPlan":
-        doc = json.loads(text)
-        moves = {r["id"]: Placement(r["project"], r["queue_mode"]) for r in doc["moves"]}
-        ambiguous = {r["id"]: tuple(r["scores"]) for r in doc["ambiguous"]}
+    def of(cls, found: Plan) -> "RouterPlan":
+        moves = {v.candidate.id: v.move_to for v in found.moves}
+        ambiguous = {
+            v.candidate.id: tuple(s.slug for s in v.scores if s.points) for v in found.ambiguous
+        }
         return cls(moves, ambiguous)
 
     def decide(self, brief: InboxBrief) -> Decision | None:
         """None when the router has no view: the brief is already routed, judged, or belongs nowhere."""
-        move = self.moves.get(brief.id)
-        if move:
-            return Decision(brief.id, brief.title, Outcome.ROUTE, (move.project,))
+        project = self.moves.get(brief.id)
+        if project:
+            return Decision(brief.id, brief.title, Outcome.ROUTE, (project,))
         if brief.id in self.ambiguous:
             return Decision(brief.id, brief.title, Outcome.UNSURE, self.ambiguous[brief.id])
         return None
@@ -100,10 +93,10 @@ class Router(Protocol):
 
 
 @dataclasses.dataclass(frozen=True)
-class RouterLaunch:
-    """Starts the router script under the current interpreter, in the shape `spawn_detached` takes."""
+class RouteLaunch:
+    """Starts `route.py` under the current interpreter, in the shape `spawn_detached` takes."""
 
-    script: pathlib.Path
+    script: pathlib.Path = ROUTE_SCRIPT
 
     def argv(self, args: Sequence[str]) -> list[str]:
         return [sys.executable, str(self.script), *args]
@@ -111,7 +104,7 @@ class RouterLaunch:
     def env(self, reason: str) -> dict[str, str]:
         """The caller's environment with this interpreter's bin directory first on PATH.
 
-        A scheduled caller's PATH lacks it, and the router's `make` needs the `uv` that lives there.
+        A scheduled caller's PATH lacks it, and a host route's land command may need the tools there.
         """
         bin_dir = os.path.dirname(sys.executable)
         inherited = [p for p in os.environ.get("PATH", "").split(os.pathsep) if p and p != bin_dir]
@@ -119,50 +112,37 @@ class RouterLaunch:
 
 
 @dataclasses.dataclass(frozen=True)
-class RouterCli:
-    """The router's command line; every failure warns and returns None or False, never raises."""
+class InProcessRouter:
+    """The route modules run against one queue; every failure warns and returns None or False, never raises."""
 
-    script: pathlib.Path
-
-    @classmethod
-    def configured(cls) -> "RouterCli | None":
-        """The router $CLAUDE_TASKS_ROUTER names, else the installed one; None when neither is there."""
-        named = os.environ.get(ROUTER_ENV)
-        if named:
-            return cls(pathlib.Path(named))
-        return cls(ROUTER_SCRIPT) if ROUTER_SCRIPT.exists() else None
-
-    def _run(self, *args: str) -> str | None:
-        command = [sys.executable, str(self.script), *args]
-        try:
-            done = subprocess.run(
-                command, capture_output=True, text=True, check=True, timeout=ROUTER_TIMEOUT_S
-            )
-        except (OSError, subprocess.SubprocessError) as err:
-            _unrouted(f"router {args[0]} failed: {err}")
-            return None
-        return done.stdout
+    root: pathlib.Path
+    launch: RouteLaunch = dataclasses.field(default_factory=RouteLaunch)
 
     def plan(self) -> RouterPlan | None:
-        out = self._run("plan")
-        if out is None:
-            return None
+        desk = Desk.of(self.root)
+        if not desk.table.takers:
+            return RouterPlan({}, {})
         try:
-            return RouterPlan.parse(out)
-        except (ValueError, KeyError, TypeError) as err:
-            _unrouted(f"router plan was not understood: {err!r}")
+            return RouterPlan.of(plan(desk))
+        except OSError as err:
+            _unrouted(f"routing plan failed: {err}")
             return None
 
     def apply(self, project: str, ids: Sequence[str]) -> bool:
-        return self._run("apply", project, *ids) is not None
+        try:
+            apply(Desk.of(self.root), project, ids)
+        except (*APPLY_ERRORS, OSError) as err:
+            _unrouted(f"routing to {project} failed: {type(err).__name__}: {err}")
+            return False
+        return True
 
     def land(self) -> None:
-        """Start `router.py land` detached, so triage returns while `make ship` runs."""
-        launch = RouterLaunch(self.script)
+        """Start `route.py land` detached, so triage returns while a host route's land command runs."""
+        env = {ENV_VAR: str(self.root)}
         try:
-            spawn_detached(launch, ["land"], "router land", ROUTER_LOG, self.script.parent)
+            spawn_detached(self.launch, ["land"], "route land", ROUTER_LOG, self.root, env)
         except OSError as err:
-            _unrouted(f"router land did not start: {err}")
+            _unrouted(f"route land did not start: {err}")
 
 
 @dataclasses.dataclass(frozen=True)

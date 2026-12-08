@@ -130,7 +130,7 @@ STEPS: tuple[Step, ...] = (
         "blocker_recheck.py",
         ("run", "--all"),
     ),
-    Step("route", Phase.DETERMINISTIC, Home.COORDINATOR, "router.py", ("tick", "--no-judge")),
+    Step("route", Phase.DETERMINISTIC, Home.PLUGIN, "route.py", ("tick", "--no-judge")),
     Step(
         "triage-mechanical", Phase.DETERMINISTIC, Home.PLUGIN, "triage.py", ("promote", "--apply")
     ),
@@ -138,6 +138,7 @@ STEPS: tuple[Step, ...] = (
     Step(
         "triage-judge", Phase.JUDGEMENT, Home.PLUGIN, "triage.py", ("promote", "--apply", "--llm")
     ),
+    Step("route-judge", Phase.JUDGEMENT, Home.PLUGIN, "route.py", ("tick",)),
     Step("exit-audit", Phase.JUDGEMENT, Home.PLUGIN, "exit_audit.py", ok_codes=frozenset({0, 1})),
     Step("board-after-judge", Phase.JUDGEMENT, Home.PLUGIN, "build_board.py"),
 )
