@@ -26,9 +26,10 @@ Finds, in one pass:
   facts-orphan       a facts/<id>.toml with no brief of that id
   facts-brief-mismatch  a facts file whose `brief` field is not its file stem
   facts-unreadable   a facts file that is not valid TOML
-  vendor-data-no-real-tenant  a ready, in-progress or blocked brief whose criteria depend on vendor data
-                     (a ds_<vendor>_ dataset, vendors, connector datasets) with no `Real tenant:` criterion
-  real-tenant-via-ci  a `Real tenant:` criterion that names CircleCI or a CI job; it is measured by a Snowflake query
+  vendor-data-no-real-tenant  a ready, in-progress or blocked brief whose criteria depend on vendor data (the generic
+                     phrases such as "vendor records", plus the queue's `[vendor_evidence] data_patterns`) with no
+                     `Real tenant:` criterion
+  real-tenant-via-ci  a `Real tenant:` criterion that names CircleCI or a CI job; measure it with a query on real data
   unshipped          a brief in a queue inside another repo that has sat untracked or modified there for
                      over 6 hours: nothing landed it on the host's default branch (scripts/host_land.py <queue>)
 
@@ -244,31 +245,29 @@ def _brief_problems(
     return out
 
 
+NO_REAL_TENANT = "criteria depend on vendor data; add `- [ ] Real tenant: per-vendor linked/total from a query on real data: <vendor> <linked>/<total>`"
+REAL_TENANT_VIA_CI = (
+    "the `Real tenant:` criterion names CircleCI or a CI job; measure it with a query on real data"
+)
+
+
 def _vendor_evidence_problems(b: Brief, vendor_data: VendorDataPatterns) -> list[Problem]:
     """A vendor-data brief still to be done needs a `Real tenant:` criterion, and that criterion is no CI job."""
-    out = []
     open_work = b.status in ("ready", "in-progress", "blocked")
-    if (
+    unevidenced = (
         open_work
         and depends_on_vendor_data(b.body, vendor_data)
         and not has_real_tenant_criterion(b.body)
-    ):
-        out.append(
-            Problem(
-                "vendor-data-no-real-tenant",
-                b.id,
-                "criteria depend on vendor data; add `- [ ] Real tenant: per-vendor linked/total on research tenant <id> via Snowflake: <vendor> <linked>/<total>`",
-            )
-        )
-    if b.status != "done" and real_tenant_via_ci(b.body):
-        out.append(
-            Problem(
-                "real-tenant-via-ci",
-                b.id,
-                "the `Real tenant:` criterion names CircleCI or a CI job; measure it with a Snowflake query",
-            )
-        )
-    return out
+    )
+    findings = (
+        ("vendor-data-no-real-tenant", unevidenced, NO_REAL_TENANT),
+        (
+            "real-tenant-via-ci",
+            b.status != "done" and real_tenant_via_ci(b.body),
+            REAL_TENANT_VIA_CI,
+        ),
+    )
+    return [Problem(kind, b.id, detail) for kind, found, detail in findings if found]
 
 
 def _milestone_problems(root: pathlib.Path, queue: list[Brief]) -> list[Problem]:

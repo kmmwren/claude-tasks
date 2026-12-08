@@ -3,6 +3,12 @@
 ## Unreleased
 
 ### Fixed
+- **The vendor-evidence guard reads the count list strictly and checks only the repo it names.** Every item of a
+  `Real tenant:` list must parse as `vendor linked/total` (dates and thousands separators are handled; an
+  unparsable item is a named problem), a CI-sourced figure is refused, and an `error test` is looked up in the
+  `requires-repo` checkout found through `[vendor_evidence] repo_roots`, in the project's `test-paths` only.
+  A duplicate close passes both `move_brief` and the done backstop, and a triage close refused for missing
+  vendor evidence is reported in `refused`.
 - **A leftover checkout of a wip branch no longer defers every host land.** `host_land` cuts its throwaway
   worktree detached and sets the `wip/tasks-<slug>` upstream on the host, so a stale worktree holding that
   branch neither blocks the push nor moves.

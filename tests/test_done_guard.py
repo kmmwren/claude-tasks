@@ -551,13 +551,15 @@ def test_move_brief_refuses_a_question_the_store_left_open(queue):
 # --- vendor evidence: a vendor-data brief closes on real-tenant counts ------------------------
 
 VENDOR = "- [x] vendor records each map to a device"
-REAL_ZERO = "- [x] Real tenant: per-vendor linked/total on research tenant r07 via Snowflake: qualys 0/828137"
-REAL_LINKED = "- [x] Real tenant: per-vendor linked/total on research tenant r07 via Snowflake: qualys 812004/828137"
+REAL_ZERO = "- [x] Real tenant: per-vendor linked/total from a query on real data: acme 0/828137"
+REAL_LINKED = (
+    "- [x] Real tenant: per-vendor linked/total from a query on real data: acme 812004/828137"
+)
 
 
 def test_move_to_done_refuses_a_vendor_with_zero_linked_and_moves_nothing(queue):
     src = put(queue, "ready", "zero", f"{VENDOR}\n{REAL_ZERO}")
-    with pytest.raises(VendorEvidenceError, match="qualys linked 0 of 828137"):
+    with pytest.raises(VendorEvidenceError, match="acme linked 0 of 828137"):
         transition.move_brief("zero", "done", queue)
     assert src.exists() and not (queue / "done" / "zero.md").exists()
 
@@ -581,7 +583,7 @@ def test_move_to_done_refuses_a_real_tenant_criterion_ticked_without_counts(queu
 
 
 def test_an_unticked_real_tenant_criterion_is_an_open_criterion(queue):
-    put(queue, "ready", "open-rt", f"{VENDOR}\n- [ ] Real tenant: qualys 5/5")
+    put(queue, "ready", "open-rt", f"{VENDOR}\n- [ ] Real tenant: acme 5/5")
     with pytest.raises(UntickedCriteriaError):
         transition.move_brief("open-rt", "done", queue)
 
@@ -605,29 +607,33 @@ def test_superseded_by_closes_a_vendor_brief_without_real_tenant_evidence(queue)
     assert (queue / "done" / "old-v.md").exists()
 
 
-def warn_repo(tmp_path: pathlib.Path, severity: str) -> pathlib.Path:
-    repo = tmp_path / "dbtrepo"
+def warn_repo(tmp_path: pathlib.Path, severity: str, root: pathlib.Path) -> None:
+    """A dbt repo `dbtrepo` with one singular test, found through the queue's `repo_roots`."""
+    repo = tmp_path / "repos" / "dbtrepo"
     (repo / "dbt-tests").mkdir(parents=True)
+    (repo / "dbt_project.yml").write_text("name: p\ntest-paths: ['dbt-tests']\n")
     (repo / "dbt-tests" / "every_record_has_a_device.sql").write_text(
         f"{{{{ config(severity='{severity}') }}}}\nselect 1"
     )
-    return repo
+    (root / "tasks.toml").write_text(f'[vendor_evidence]\nrepo_roots = ["{tmp_path / "repos"}"]\n')
 
 
-def error_test_text(tmp_path: pathlib.Path, severity: str, folder: str = "ready") -> str:
+def error_test_text(
+    tmp_path: pathlib.Path, severity: str, root: pathlib.Path, folder: str = "ready"
+) -> str:
     criteria = "- [x] error test `every_record_has_a_device` fails the build"
-    worktrees = f'worktrees: [{{"path": "{warn_repo(tmp_path, severity)}", "branch": "b"}}]'
-    return with_frontmatter(brief("warned", criteria, folder), worktrees)
+    warn_repo(tmp_path, severity, root)
+    return with_frontmatter(brief("warned", criteria, folder), "requires-repo: acme/dbtrepo")
 
 
 def test_move_to_done_refuses_an_error_test_that_only_warns(queue, tmp_path):
-    (queue / "ready" / "warned.md").write_text(error_test_text(tmp_path, "warn"))
+    (queue / "ready" / "warned.md").write_text(error_test_text(tmp_path, "warn", queue))
     with pytest.raises(VendorEvidenceError, match="`every_record_has_a_device` is severity warn"):
         transition.move_brief("warned", "done", queue)
 
 
 def test_move_to_done_allows_an_error_test_at_error_severity(queue, tmp_path):
-    (queue / "ready" / "warned.md").write_text(error_test_text(tmp_path, "error"))
+    (queue / "ready" / "warned.md").write_text(error_test_text(tmp_path, "error", queue))
     transition.move_brief("warned", "done", queue)
     assert (queue / "done" / "warned.md").exists()
 
@@ -641,7 +647,7 @@ def test_backstop_returns_a_vendor_brief_with_zero_linked_to_where_it_came_from(
 
     assert reverted.folder == "in-progress" and not (repo / "done" / "zero.md").exists()
     assert (
-        "done-guard: not done, 1 vendor-evidence problems (zero: qualys linked 0"
+        "done-guard: not done, 1 vendor-evidence problems (zero: acme linked 0"
         in (repo / "in-progress" / "zero.md").read_text()
     )
     assert "was in done/ with 1 vendor-evidence problems" in capsys.readouterr().out
@@ -675,8 +681,39 @@ def test_backstop_keeps_a_vendor_brief_with_counts_and_a_wont_do_close(tmp_path)
 def test_backstop_returns_an_error_test_brief_whose_test_only_warns(tmp_path):
     repo = make_repo(tmp_path)
     seed(repo, "ready", "warned", "- [x] error test `every_record_has_a_device` fails")
-    hand_file(repo, "ready", "done", "warned", error_test_text(tmp_path, "warn", "done"))
+    hand_file(repo, "ready", "done", "warned", error_test_text(tmp_path, "warn", repo, "done"))
 
     [reverted] = DoneBackstop(repo).run()
 
     assert reverted.brief == "warned" and reverted.folder == "ready"
+
+
+def test_a_duplicate_close_passes_move_brief_and_the_backstop(queue, tmp_path):
+    put(queue, "ready", "dupe", VENDOR)
+    transition.move_brief(
+        "dupe",
+        "done",
+        queue,
+        settle_with="survivor finished",
+        fields={"closed_reason": "duplicate"},
+    )
+    assert (queue / "done" / "dupe.md").exists()
+
+    repo = make_repo(tmp_path)
+    seed(repo, "ready", "dupe2", VENDOR)
+    text = with_frontmatter(brief("dupe2", VENDOR, "done"), "closed_reason: duplicate")
+    hand_file(repo, "ready", "done", "dupe2", text)
+    assert DoneBackstop(repo).run() == []
+
+
+def test_move_brief_allows_a_duplicate_closed_reason_field(queue):
+    put(queue, "ready", "dupe3", VENDOR)
+    transition.move_brief("dupe3", "done", queue, fields={"closed_reason": "duplicate"})
+    assert (queue / "done" / "dupe3.md").exists()
+
+
+def test_a_thousands_separator_count_with_a_zero_vendor_is_refused(queue):
+    line = "- [x] Real tenant: per-vendor linked/total from a query: acme 812,004/828,137, globex 0/500"
+    put(queue, "ready", "thou", f"{VENDOR}\n{line}")
+    with pytest.raises(VendorEvidenceError, match="globex linked 0 of 500"):
+        transition.move_brief("thou", "done", queue)

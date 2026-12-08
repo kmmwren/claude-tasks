@@ -8,7 +8,7 @@ import pytest
 import triage_close
 from class_log import BriefClass, Verdict
 from deps import fm
-from done_guard import UntickedCriteriaError
+from done_guard import UntickedCriteriaError, VendorEvidenceError
 from triage_brief import InboxBrief, load_inbox
 from triage_close import (
     CLOSING_FIELDS,
@@ -663,3 +663,17 @@ def test_a_close_refused_over_unticked_criteria_is_reported_not_swallowed(
         "success criteria still unticked",
     )
     assert "a not closed" in capsys.readouterr().err
+
+
+def test_a_vendor_evidence_refusal_is_reported_in_refused_not_swallowed(
+    tmp_path, monkeypatch, capsys
+):
+    root = make_inbox(tmp_path, {"a": inbox_text("a", criteria=("Ship it.",))})
+    refused = VendorEvidenceError("a", ["acme linked 0 of 500"])
+    monkeypatch.setattr(triage_close, "_to_done", lambda *args: (_ for _ in ()).throw(refused))
+    move = Move("a", "Title of a", "inbox", Reason.EVIDENCE, "x")
+    applied = settle_moves([move], root, "2026-11-11")
+    [attempt] = applied.attempts
+    assert applied.refused == [attempt] and not attempt.landed
+    assert "vendor evidence" in (attempt.refusal or "")
+    assert "acme linked 0 of 500" in capsys.readouterr().err

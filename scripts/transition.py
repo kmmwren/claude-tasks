@@ -92,6 +92,7 @@ from exit_basis import (
     LEAVING_PARKED,
     PARKED_REASON,
     SUPERSEDED_BY,
+    claims_no_completion,
     is_closed_question,
     require_parking,
 )
@@ -435,12 +436,13 @@ def _closed_text(
     wont_do: str | None,
     root: pathlib.Path,
     path: pathlib.Path,
+    closing: Mapping[str, str],
 ) -> str:
     """The brief's text ready for done/: open criteria ticked on a stated basis, else refused.
 
     Without a basis the brief must already show every criterion ticked, and at least one: an
-    empty list proves nothing, so it is refused rather than let through. A won't-do or a supersession
-    claims no completion, so only the other closes owe the vendor evidence `closing_problems` checks.
+    empty list proves nothing, so it is refused rather than let through. A close that claims no completion
+    (`closing` says won't do, superseded or duplicate) skips the vendor evidence `closing_problems` checks.
     """
     if superseded_by and unticked_criteria(text):
         text = _carry_criteria(brief_id, text, superseded_by, root)
@@ -451,7 +453,8 @@ def _closed_text(
     open_lines = unticked_criteria(text)
     if open_lines:
         raise UntickedCriteriaError(brief_id, open_lines)
-    if not (wont_do or superseded_by) and (problems := closing_problems(text, path)):
+    owes_evidence = not claims_no_completion({**fm(text), **closing})
+    if owes_evidence and (problems := closing_problems(text, root, path)):
         raise VendorEvidenceError(brief_id, problems)
     if not (
         settle_with
@@ -550,7 +553,7 @@ def move_brief(
     `superseded_by` ticks them once a successor brief carries each, and `wont_do` ticks them as
     "not done" for a brief that will not be done. With none of those the brief needs at least one
     criterion, all ticked. A brief whose criteria rest on vendor data also needs real-tenant counts and no
-    warn-severity "error test" (VendorEvidenceError), unless it closes won't-do or superseded. The basis lands in `closed_reason:`; won't-do is exclusive with the other two
+    warn-severity "error test" (VendorEvidenceError), unless the close claims no completion (won't-do, superseded, duplicate). The basis lands in `closed_reason:`; won't-do is exclusive with the other two
     so it can never be counted as completed. Moving to parked needs `reason` and an ISO `revisit` date,
     written as `parked_reason:` and `revisit:` and into the log line. Callers commit separately via
     sync_commit. `fields` sets extra frontmatter keys, after those. Returns the new path.
@@ -615,8 +618,10 @@ def move_brief(
         # tick step still cannot land an open brief in done/.
         closing: dict[str, str] = {}
         if new_status == "done":
-            text = _closed_text(brief_id, text, settle_with, superseded_by, wont_do, root, path)
-            closing = _closing_fields(settle_with, superseded_by, wont_do)
+            closing = {**_closing_fields(settle_with, superseded_by, wont_do), **(fields or {})}
+            text = _closed_text(
+                brief_id, text, settle_with, superseded_by, wont_do, root, path, closing
+            )
         if assignee:
             held = fm(text).get("assignee", "")
             if held and held != assignee:

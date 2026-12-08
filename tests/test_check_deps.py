@@ -378,9 +378,7 @@ def test_probe_keys_repeat_by_design_and_indented_lines_are_not_keys(tmp_path):
 # --- vendor evidence lint -------------------------------------------------------------------
 
 VENDOR_BODY = "## Goal\n\ng\n\n## Success criteria\n\n- [ ] vendor records each map to a device\n"
-REAL_LINE = (
-    "- [ ] Real tenant: per-vendor linked/total on research tenant r07 via Snowflake: qualys 1/2\n"
-)
+REAL_LINE = "- [ ] Real tenant: per-vendor linked/total from a query on real data: acme 1/2\n"
 
 
 def _vendor_kinds(root):
@@ -404,11 +402,11 @@ def test_a_vendor_data_brief_with_a_real_tenant_criterion_is_clean(tmp_path):
 
 
 def test_the_lint_reads_the_queue_s_own_vendor_dataset_patterns(tmp_path):
-    body = "## Goal\n\ng\n\n## Success criteria\n\n- [ ] every ds_qualys_detection maps\n"
+    body = "## Goal\n\ng\n\n## Success criteria\n\n- [ ] every acme_feed_detection maps\n"
     root = make_queue(tmp_path, {"v": {"body": body}})
     assert _vendor_kinds(root) == []
     with (root / "tasks.toml").open("a") as fh:
-        fh.write("\n[vendor_evidence]\ndata_patterns = ['\\bds_[a-z0-9]+_']\n")
+        fh.write("\n[vendor_evidence]\ndata_patterns = ['\\bacme_[a-z0-9]+_']\n")
     assert _vendor_kinds(root) == [("vendor-data-no-real-tenant", "v")]
 
 
@@ -421,12 +419,12 @@ def test_a_done_or_non_vendor_brief_is_not_flagged_for_a_missing_criterion(tmp_p
 
 
 def test_a_real_tenant_criterion_naming_circleci_is_flagged(tmp_path):
-    body = VENDOR_BODY + REAL_LINE.replace("via Snowflake", "via a CircleCI job")
+    body = VENDOR_BODY + REAL_LINE.replace("from a query on real data", "via a CircleCI job")
     root = make_queue(tmp_path, {"v": {"body": body}})
     assert _vendor_kinds(root) == [("real-tenant-via-ci", "v")]
 
 
 def test_a_done_brief_with_a_ci_real_tenant_criterion_is_left_alone(tmp_path):
-    body = VENDOR_BODY + REAL_LINE.replace("via Snowflake", "via a CI job")
+    body = VENDOR_BODY + REAL_LINE.replace("from a query on real data", "via a CI job")
     root = make_queue(tmp_path, {"v": {"status": "done", "body": body}})
     assert _vendor_kinds(root) == []

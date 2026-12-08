@@ -57,3 +57,8 @@ def is_closed_question(fields: Mapping[str, str]) -> bool:
         and fields.get("outcome") in CLOSED_OUTCOMES
         and bool(fields.get("answered_at"))
     )
+
+
+def claims_no_completion(fields: Mapping[str, str]) -> bool:
+    """Whether a close makes no claim the work was done (a closed question, won't do, superseded, duplicate), so it owes no evidence of it."""
+    return is_closed_question(fields) or fields.get(CLOSED_REASON) in NOT_COMPLETED
