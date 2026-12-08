@@ -1,6 +1,7 @@
 import pathlib
 import subprocess
 
+import git_sync
 import init_queue
 from route_landing import Landing, web_url
 
@@ -113,3 +114,15 @@ def test_a_queue_at_the_repository_root_is_found_by_its_own_paths(tmp_path):
     landing = Landing.of(clone)
 
     assert landing is not None and landing.landed_path(copy) == "ready/r1.md"
+
+
+def test_a_git_command_that_times_out_means_not_landed(tmp_path, monkeypatch):
+    queue = published_queue(tmp_path)
+
+    def hung(root, *args, **kw):
+        assert kw["timeout"] == git_sync.NETWORK_TIMEOUT
+        raise subprocess.TimeoutExpired("git", kw["timeout"])
+
+    monkeypatch.setattr(git_sync, "_git", hung)
+
+    assert Landing.of(queue) is None
