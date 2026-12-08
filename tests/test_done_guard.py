@@ -8,6 +8,7 @@ import transition
 from deps import parse_list
 from done_guard import (
     DoneBackstop,
+    RULES,
     NoClosingBasisError,
     UntickedCriteriaError,
     VendorEvidenceError,
@@ -717,3 +718,9 @@ def test_a_thousands_separator_count_with_a_zero_vendor_is_refused(queue):
     put(queue, "ready", "thou", f"{VENDOR}\n{line}")
     with pytest.raises(VendorEvidenceError, match="globex linked 0 of 500"):
         transition.move_brief("thou", "done", queue)
+
+
+@pytest.mark.parametrize("rule", RULES, ids=lambda rule: type(rule).__name__)
+def test_an_exit_rule_needs_the_queue_and_the_file_to_judge_a_brief(rule):
+    with pytest.raises(TypeError):
+        rule.refusal("---\nid: b\n---\n")

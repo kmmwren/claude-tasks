@@ -129,9 +129,7 @@ class ExitRule(ABC):
     fallback: ClassVar[str]
 
     @abstractmethod
-    def refusal(
-        self, text: str, root: pathlib.Path | None = None, path: pathlib.Path | None = None
-    ) -> Refusal | None:
+    def refusal(self, text: str, root: pathlib.Path, path: pathlib.Path) -> Refusal | None:
         """None when the brief may stay, else why it may not; `root` is its queue and `path` its file, for the vendor checks."""
 
 
@@ -164,9 +162,7 @@ class DoneRule(ExitRule):
     folder = "done"
     fallback = "ready"
 
-    def refusal(
-        self, text: str, root: pathlib.Path | None = None, path: pathlib.Path | None = None
-    ) -> Refusal | None:
+    def refusal(self, text: str, root: pathlib.Path, path: pathlib.Path) -> Refusal | None:
         fields = fm(text)
         if claims_no_completion(fields):
             return None
@@ -181,9 +177,7 @@ class ParkedRule(ExitRule):
     folder = "parked"
     fallback = "inbox"
 
-    def refusal(
-        self, text: str, root: pathlib.Path | None = None, path: pathlib.Path | None = None
-    ) -> Refusal | None:
+    def refusal(self, text: str, root: pathlib.Path, path: pathlib.Path) -> Refusal | None:
         if fm(text).get(PARKED_REASON):
             return None
         return Refusal(f"no {PARKED_REASON}", f"no {PARKED_REASON}", PARK_FIX)
