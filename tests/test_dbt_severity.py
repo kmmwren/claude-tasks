@@ -1,5 +1,6 @@
 """dbt_severity: which dbt tests can fail the build, read from a checkout's files."""
 
+import json
 import pathlib
 
 import pytest
@@ -200,3 +201,70 @@ def test_severity_is_read_from_an_inline_yaml_mapping(tmp_path, entry):
     head = "models:\n  - name: m\n    columns:\n      - name: c\n        data_tests:\n"
     write(tmp_path, "models/schema.yml", head + entry)
     assert DbtRepo(tmp_path).severity("flow_warn") is Severity.WARN
+
+
+@pytest.fixture()
+def built(tmp_path):
+    """A repo whose files show no severity for `hidden_warn`, while dbt's own manifest resolved it to warn."""
+    write(tmp_path, "dbt_project.yml", PROJECT)
+    yml = (
+        "models:\n  - name: m\n    data_tests:\n      - hidden_warn\n"
+        "      - file_warn:\n          config:\n            severity: warn\n"
+    )
+    write(tmp_path, "models/s.yml", yml)
+    nodes = {
+        "test.p.hidden_warn": {
+            "resource_type": "test",
+            "name": "hidden_warn",
+            "config": {"severity": "warn"},
+        },
+        "test.p.file_warn": {
+            "resource_type": "test",
+            "name": "file_warn",
+            "config": {"severity": "ERROR"},
+        },
+        "test.p.manifest_only": {"resource_type": "test", "name": "manifest_only"},
+        "model.p.model_warn": {
+            "resource_type": "model",
+            "name": "model_warn",
+            "config": {"severity": "warn"},
+        },
+    }
+    write(tmp_path, "target/manifest.json", json.dumps({"nodes": nodes}))
+    return tmp_path
+
+
+def test_the_manifest_warns_a_test_whose_files_show_no_severity(built):
+    assert DbtRepo(built).severity("hidden_warn") is Severity.WARN
+
+
+def test_an_older_manifest_saying_error_never_clears_a_warning_the_files_show(built):
+    assert DbtRepo(built).severity("file_warn") is Severity.WARN
+
+
+def test_a_test_only_in_the_manifest_is_found_and_a_model_there_is_not(built, capsys):
+    repo = DbtRepo(built)
+    assert repo.severity("manifest_only") is Severity.ERROR
+    assert repo.severity("model_warn") is None
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("manifest", [None, '{"metadata": {}}'])
+def test_a_missing_or_empty_manifest_leaves_the_files_to_decide_silently(built, capsys, manifest):
+    path = built / "target" / "manifest.json"
+    path.unlink()
+    if manifest is not None:
+        path.write_text(manifest)
+    assert DbtRepo(built).severity("hidden_warn") is Severity.ERROR
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize(
+    "manifest", ["{not json", "[]", '{"nodes": {"t": {"resource_type": "test"}}}']
+)
+def test_an_unreadable_manifest_warns_and_the_files_still_decide(built, capsys, manifest):
+    write(built, "target/manifest.json", manifest)
+    repo = DbtRepo(built)
+    assert repo.severity("file_warn") is Severity.WARN
+    assert repo.severity("hidden_warn") is Severity.ERROR
+    assert "manifest.json" in capsys.readouterr().err

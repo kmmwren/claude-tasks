@@ -1,10 +1,13 @@
 """dbt_severity: whether a dbt test can fail the build, read from a checkout's files without running dbt.
 
 A singular test is a `.sql` file under the project's `test-paths`; a generic one is a yml entry. Its severity is the
-test's own `config(severity=...)`, else the nearest `+severity:` in `dbt_project.yml`, else error. Stdlib only.
+test's own `config(severity=...)`, else the nearest `+severity:` in `dbt_project.yml`, else error. A project's
+`target/manifest.json`, when dbt has written one, is one more definition, so a layout the text reader misses still warns.
+Stdlib only.
 """
 
 import itertools
+import json
 import os
 import pathlib
 import re
@@ -32,10 +35,24 @@ PROJECT_TESTS_KEYS = ("tests", "data_tests")
 TEST_PATHS = re.compile(r"^test-paths:[ \t]*(.*(?:\n(?:[ \t]+|-).*)*)", re.M)
 PATH_NAME = re.compile(r"[\w./][\w./-]*")
 DEFAULT_TEST_PATHS = ("tests",)
+MANIFEST = ("target", "manifest.json")
 
 
 def _severity(word: str) -> Severity:
     return Severity.WARN if word.lower() == "warn" else Severity.ERROR
+
+
+def _manifest_severities(path: pathlib.Path) -> dict[str, Severity]:
+    """Each test's severity as dbt resolved it at its last parse; an absent manifest is empty, an unreadable one warns."""
+    try:
+        nodes = json.loads(path.read_text()).get("nodes", {})
+        tests = (n for n in nodes.values() if n.get("resource_type") == "test")
+        return {n["name"]: _severity(str(n.get("config", {}).get("severity"))) for n in tests}
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, AttributeError, KeyError, TypeError) as e:
+        warn(f"cannot read {path} ({e}); using the yml and sql files only", "dbt_severity")
+        return {}
 
 
 def _indent(line: str) -> int:
@@ -198,6 +215,10 @@ class DbtRepo:
         projects = (DbtProject.parse(p, text) for p, text in texts if text is not None)
         return sorted(projects, key=lambda p: len(p.root.parts))
 
+    @cached_property
+    def _manifests(self) -> list[dict[str, Severity]]:
+        return [_manifest_severities(p.root.joinpath(*MANIFEST)) for p in self._projects]
+
     @property
     def is_dbt(self) -> bool:
         """Whether the checkout holds a dbt project; without one no test in it has a dbt severity."""
@@ -236,7 +257,8 @@ class DbtRepo:
 
     def severity(self, name: str) -> Severity | None:
         """WARN when any definition of the test warns, ERROR when it is defined and none does, None when not found."""
-        found = [*self._singular(name), *self._declared(name)]
+        built = (m[name] for m in self._manifests if name in m)
+        found = [*self._singular(name), *self._declared(name), *built]
         if not found:
             return None
         return Severity.WARN if Severity.WARN in found else Severity.ERROR
