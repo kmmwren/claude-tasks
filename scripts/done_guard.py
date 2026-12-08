@@ -18,12 +18,19 @@ from dataclasses import dataclass
 from typing import ClassVar
 
 from _concurrency import atomic_write
+from criteria import SECTION
 from deps import fm
-from exit_basis import PARKED_REASON, has_closing_basis, is_closed_question
+from exit_basis import (
+    CLOSED_REASON,
+    NOT_COMPLETED,
+    PARKED_REASON,
+    has_closing_basis,
+    is_closed_question,
+)
+from vendor_evidence import closing_problems
 
 UNTICKED = re.compile(r"^\s*- \[ \].*$", re.M)
 CRITERION = re.compile(r"^\s*- \[[ xX]\]", re.M)
-SECTION = re.compile(r"^## Success criteria\n(.*?)(?=^## |\Z)", re.M | re.S)
 OPEN_BOX = re.compile(r"^(\s*- )\[ \](.*)$", re.M)
 STATUS_LINE = re.compile(r"(?m)^status:.*$")
 OPEN_FOLDERS = ("inbox", "ready", "in-progress", "blocked", "parked")
@@ -39,6 +46,15 @@ class UntickedCriteriaError(ValueError):
         super().__init__(
             f"{brief_id!r} has {len(lines)} unticked success criteria; not moved to done:\n{listing}"
         )
+
+
+class VendorEvidenceError(ValueError):
+    """A brief resting on vendor data is not done without real-tenant counts, or while its error test only warns."""
+
+    def __init__(self, brief_id: str, problems: list[str]):
+        self.problems = problems
+        listing = "\n".join(f"  {p}" for p in problems)
+        super().__init__(f"{brief_id!r} lacks vendor evidence; not moved to done:\n{listing}")
 
 
 class NoClosingBasisError(ValueError):
@@ -96,6 +112,11 @@ CLOSE_FIX = (
     "Close it with `transition.py move <id> done --settle-with <evidence>`, `--superseded-by <id>` "
     "or `--wont-do <reason>`."
 )
+VENDOR_FIX = (
+    "Tick a `Real tenant:` criterion with `<vendor> <linked>/<total>` counts measured by a Snowflake query "
+    "on a research tenant, set the named dbt test to severity error, or close it with --wont-do or "
+    "--superseded-by."
+)
 PARK_FIX = (
     "Park it with `transition.py move <id> parked --reason <why> --revisit YYYY-MM-DD`, or file it "
     "with `add_task.py --status parked --reason <why> --revisit YYYY-MM-DD`."
@@ -118,18 +139,28 @@ class ExitRule(ABC):
     fallback: ClassVar[str]
 
     @abstractmethod
-    def refusal(self, text: str) -> Refusal | None:
-        """None when the brief may stay, else why it may not."""
+    def refusal(self, text: str, path: pathlib.Path | None = None) -> Refusal | None:
+        """None when the brief may stay, else why it may not; `path` is the brief's file, for the repo checks."""
 
 
 class DoneRule(ExitRule):
     folder = "done"
     fallback = "ready"
 
-    def refusal(self, text: str) -> Refusal | None:
-        # A wont-do, superseded or evidence close explains why its criteria stay unticked.
+    def refusal(self, text: str, path: pathlib.Path | None = None) -> Refusal | None:
         fields = fm(text)
-        if has_closing_basis(fields) or is_closed_question(fields):
+        if is_closed_question(fields) or fields.get(CLOSED_REASON) in NOT_COMPLETED:
+            return None
+        # An evidence close claims the work is done, so it owes the vendor evidence too.
+        if problems := closing_problems(text, path):
+            count = len(problems)
+            return Refusal(
+                f"{count} vendor-evidence problems ({'; '.join(problems)})",
+                f"{count} vendor-evidence problems",
+                VENDOR_FIX,
+            )
+        # A close on stated evidence explains why its criteria stay unticked.
+        if has_closing_basis(fields):
             return None
         if open_lines := unticked_criteria(text):
             names = "; ".join(ln.strip().removeprefix("- [ ]").strip() for ln in open_lines)
@@ -152,7 +183,7 @@ class ParkedRule(ExitRule):
     folder = "parked"
     fallback = "inbox"
 
-    def refusal(self, text: str) -> Refusal | None:
+    def refusal(self, text: str, path: pathlib.Path | None = None) -> Refusal | None:
         if fm(text).get(PARKED_REASON):
             return None
         return Refusal(f"no {PARKED_REASON}", f"no {PARKED_REASON}", PARK_FIX)
@@ -245,7 +276,10 @@ class DoneBackstop:
     def staged_refusals(self) -> list[Refused]:
         """Each brief the index adds or renames into done/ or parked/ without its basis; the tree is left as it is."""
         found = ((rule, rel) for rule in RULES for rel in sorted(self._staged_in(rule.folder)))
-        checked = ((rule, rel, rule.refusal(self._staged_text(rel))) for rule, rel in found)
+        checked = (
+            (rule, rel, rule.refusal(self._staged_text(rel), self.root / rel))
+            for rule, rel in found
+        )
         return [Refused(rel, rule, refusal) for rule, rel, refusal in checked if refusal]
 
     def _vacated(self, name: str, rule: ExitRule) -> str:
@@ -260,7 +294,7 @@ class DoneBackstop:
     def _revert(self, rel: str, rule: ExitRule) -> Reverted | None:
         path = self.root / rel
         text = path.read_text()
-        refusal = rule.refusal(text)
+        refusal = rule.refusal(text, path)
         if refusal is None:
             return None
         reverted = Reverted(path.stem, self._vacated(path.name, rule), rule, refusal)

@@ -26,6 +26,9 @@ Finds, in one pass:
   facts-orphan       a facts/<id>.toml with no brief of that id
   facts-brief-mismatch  a facts file whose `brief` field is not its file stem
   facts-unreadable   a facts file that is not valid TOML
+  vendor-data-no-real-tenant  a ready, in-progress or blocked brief whose criteria depend on vendor data
+                     (a ds_<vendor>_ dataset, vendors, connector datasets) with no `Real tenant:` criterion
+  real-tenant-via-ci  a `Real tenant:` criterion that names CircleCI or a CI job; it is measured by a Snowflake query
   unshipped          a brief in a queue inside another repo that has sat untracked or modified there for
                      over 6 hours: nothing landed it on the host's default branch (scripts/host_land.py <queue>)
 
@@ -59,6 +62,7 @@ from facts import declared_brief, facts_files
 from host_land import HostQueue, LandError
 from milestones import MilestonesError, milestone_titles
 from prose_dependency import decisions_dir, prose_problems
+from vendor_evidence import depends_on_vendor_data, has_real_tenant_criterion, real_tenant_via_ci
 
 UNSHIPPED_AFTER = 6 * 3600.0  # seconds a brief may wait in a host checkout before it is a finding
 
@@ -117,6 +121,7 @@ def check(
     for b in queue:
         problems += _brief_problems(b, known, done, roots)
         problems += [Problem(f.kind, b.id, f.detail) for f in prose_problems(b, known, directory)]
+        problems += _vendor_evidence_problems(b)
     problems += _filing_problems(root, queue, against)
     problems += _milestone_problems(root, queue)
     problems += _unshipped_problems(root)
@@ -230,6 +235,29 @@ def _brief_problems(
             )
             for n in b.probe_gaps
         ]
+    return out
+
+
+def _vendor_evidence_problems(b: Brief) -> list[Problem]:
+    """A vendor-data brief still to be done needs a `Real tenant:` criterion, and that criterion is no CI job."""
+    out = []
+    open_work = b.status in ("ready", "in-progress", "blocked")
+    if open_work and depends_on_vendor_data(b.body) and not has_real_tenant_criterion(b.body):
+        out.append(
+            Problem(
+                "vendor-data-no-real-tenant",
+                b.id,
+                "criteria depend on vendor data; add `- [ ] Real tenant: per-vendor linked/total on research tenant <id> via Snowflake: <vendor> <linked>/<total>`",
+            )
+        )
+    if b.status != "done" and real_tenant_via_ci(b.body):
+        out.append(
+            Problem(
+                "real-tenant-via-ci",
+                b.id,
+                "the `Real tenant:` criterion names CircleCI or a CI job; measure it with a Snowflake query",
+            )
+        )
     return out
 
 

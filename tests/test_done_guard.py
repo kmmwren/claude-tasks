@@ -10,6 +10,7 @@ from done_guard import (
     DoneBackstop,
     NoClosingBasisError,
     UntickedCriteriaError,
+    VendorEvidenceError,
     settle_criteria,
 )
 
@@ -545,3 +546,137 @@ def test_move_brief_refuses_a_question_the_store_left_open(queue):
 
     with pytest.raises(NoClosingBasisError):
         transition.move_brief("q-abc", "done", queue)
+
+
+# --- vendor evidence: a vendor-data brief closes on real-tenant counts ------------------------
+
+VENDOR = "- [x] ds_<vendor>_device maps every record"
+REAL_ZERO = "- [x] Real tenant: per-vendor linked/total on research tenant r07 via Snowflake: qualys 0/828137"
+REAL_LINKED = "- [x] Real tenant: per-vendor linked/total on research tenant r07 via Snowflake: qualys 812004/828137"
+
+
+def test_move_to_done_refuses_a_vendor_with_zero_linked_and_moves_nothing(queue):
+    src = put(queue, "ready", "zero", f"{VENDOR}\n{REAL_ZERO}")
+    with pytest.raises(VendorEvidenceError, match="qualys linked 0 of 828137"):
+        transition.move_brief("zero", "done", queue)
+    assert src.exists() and not (queue / "done" / "zero.md").exists()
+
+
+def test_move_to_done_allows_every_vendor_linked(queue):
+    put(queue, "ready", "linked", f"{VENDOR}\n{REAL_LINKED}")
+    transition.move_brief("linked", "done", queue)
+    assert (queue / "done" / "linked.md").exists()
+
+
+def test_move_to_done_refuses_a_vendor_brief_with_no_real_tenant_criterion(queue):
+    put(queue, "ready", "bare", VENDOR)
+    with pytest.raises(VendorEvidenceError, match="none is a `Real tenant:` line"):
+        transition.move_brief("bare", "done", queue)
+
+
+def test_move_to_done_refuses_a_real_tenant_criterion_ticked_without_counts(queue):
+    put(queue, "ready", "countless", f"{VENDOR}\n- [x] Real tenant: per-vendor linked/total")
+    with pytest.raises(VendorEvidenceError, match="no `<vendor> <linked>/<total>` count"):
+        transition.move_brief("countless", "done", queue)
+
+
+def test_an_unticked_real_tenant_criterion_is_an_open_criterion(queue):
+    put(queue, "ready", "open-rt", f"{VENDOR}\n- [ ] Real tenant: qualys 5/5")
+    with pytest.raises(UntickedCriteriaError):
+        transition.move_brief("open-rt", "done", queue)
+
+
+def test_settle_with_does_not_supply_the_real_tenant_counts(queue):
+    put(queue, "ready", "settled", f"{VENDOR}\n- [ ] Real tenant: per-vendor linked/total")
+    with pytest.raises(VendorEvidenceError, match="no `<vendor> <linked>/<total>` count"):
+        transition.move_brief("settled", "done", queue, settle_with="PR 12 merged")
+
+
+def test_wont_do_closes_a_vendor_brief_without_real_tenant_evidence(queue):
+    put(queue, "ready", "dropped-v", VENDOR)
+    transition.move_brief("dropped-v", "done", queue, wont_do="vendor dropped")
+    assert (queue / "done" / "dropped-v.md").exists()
+
+
+def test_superseded_by_closes_a_vendor_brief_without_real_tenant_evidence(queue):
+    put(queue, "ready", "old-v", f"{VENDOR}\n- [ ] landed on main")
+    put(queue, "ready", "new-v", "- [ ] landed on main through the queue")
+    transition.move_brief("old-v", "done", queue, superseded_by=["new-v"])
+    assert (queue / "done" / "old-v.md").exists()
+
+
+def warn_repo(tmp_path: pathlib.Path, severity: str) -> pathlib.Path:
+    repo = tmp_path / "dbtrepo"
+    (repo / "dbt-tests").mkdir(parents=True)
+    (repo / "dbt-tests" / "every_record_has_a_device.sql").write_text(
+        f"{{{{ config(severity='{severity}') }}}}\nselect 1"
+    )
+    return repo
+
+
+def error_test_text(tmp_path: pathlib.Path, severity: str, folder: str = "ready") -> str:
+    criteria = "- [x] error test `every_record_has_a_device` fails the build"
+    worktrees = f'worktrees: [{{"path": "{warn_repo(tmp_path, severity)}", "branch": "b"}}]'
+    return with_frontmatter(brief("warned", criteria, folder), worktrees)
+
+
+def test_move_to_done_refuses_an_error_test_that_only_warns(queue, tmp_path):
+    (queue / "ready" / "warned.md").write_text(error_test_text(tmp_path, "warn"))
+    with pytest.raises(VendorEvidenceError, match="`every_record_has_a_device` is severity warn"):
+        transition.move_brief("warned", "done", queue)
+
+
+def test_move_to_done_allows_an_error_test_at_error_severity(queue, tmp_path):
+    (queue / "ready" / "warned.md").write_text(error_test_text(tmp_path, "error"))
+    transition.move_brief("warned", "done", queue)
+    assert (queue / "done" / "warned.md").exists()
+
+
+def test_backstop_returns_a_vendor_brief_with_zero_linked_to_where_it_came_from(tmp_path, capsys):
+    repo = make_repo(tmp_path)
+    seed(repo, "in-progress", "zero", f"{VENDOR}\n{REAL_ZERO}")
+    hand_move(repo, "in-progress", "zero", f"{VENDOR}\n{REAL_ZERO}")
+
+    [reverted] = DoneBackstop(repo, today="2026-12-08").run()
+
+    assert reverted.folder == "in-progress" and not (repo / "done" / "zero.md").exists()
+    assert (
+        "done-guard: not done, 1 vendor-evidence problems (zero: qualys linked 0"
+        in (repo / "in-progress" / "zero.md").read_text()
+    )
+    assert "was in done/ with 1 vendor-evidence problems" in capsys.readouterr().out
+
+
+def test_backstop_returns_an_evidence_close_that_has_no_real_tenant_counts(tmp_path):
+    repo = make_repo(tmp_path)
+    seed(repo, "ready", "evid", VENDOR)
+    text = with_frontmatter(brief("evid", VENDOR, "done"), "closed_reason: evidence")
+    hand_file(repo, "ready", "done", "evid", text)
+
+    assert [r.brief for r in DoneBackstop(repo).run()] == ["evid"]
+
+
+def test_backstop_keeps_a_vendor_brief_with_counts_and_a_wont_do_close(tmp_path):
+    repo = make_repo(tmp_path)
+    seed(repo, "ready", "good", f"{VENDOR}\n{REAL_LINKED}")
+    seed(repo, "ready", "dropped", VENDOR)
+    hand_move(repo, "ready", "good", f"{VENDOR}\n{REAL_LINKED}")
+    hand_file(
+        repo,
+        "ready",
+        "done",
+        "dropped",
+        with_frontmatter(brief("dropped", VENDOR, "done"), "closed_reason: wont-do"),
+    )
+
+    assert DoneBackstop(repo).run() == []
+
+
+def test_backstop_returns_an_error_test_brief_whose_test_only_warns(tmp_path):
+    repo = make_repo(tmp_path)
+    seed(repo, "ready", "warned", "- [x] error test `every_record_has_a_device` fails")
+    hand_file(repo, "ready", "done", "warned", error_test_text(tmp_path, "warn", "done"))
+
+    [reverted] = DoneBackstop(repo).run()
+
+    assert reverted.brief == "warned" and reverted.folder == "ready"

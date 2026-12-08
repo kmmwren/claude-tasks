@@ -14,6 +14,8 @@ CLOSED_EVIDENCE = "closed_evidence"
 SUPERSEDED_BY = "superseded_by"
 PARKED_REASON = "parked_reason"
 REVISIT = "revisit"
+# Closes that make no claim the work was done, so no evidence of the work is owed.
+NOT_COMPLETED = ("wont-do", "superseded", "duplicate")
 # `criteria` says the ticked list is the evidence, so it is no basis for a brief that has no list.
 CRITERIA_BASIS = "criteria"
 # Each tuple is dropped when the brief leaves the folder that wrote it, so a reopened brief carries no stale reason.

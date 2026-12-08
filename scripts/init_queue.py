@@ -85,6 +85,7 @@ reopened: # SET BY `triage.py reopen`: the date the owner put the brief back. Tr
 
 ## Success criteria
 <!-- Bulleted, concrete, checkable. Use - [ ] so the board shows progress. -->
+<!-- Criteria that depend on vendor data (ds_<vendor>_ datasets, vendors, connector datasets) need a "Real tenant:" line: per-vendor linked/total on a research tenant via Snowflake, e.g. qualys 812004/828137 (never a CI job); the brief cannot close done without it. -->
 
 ## Constraints
 <!-- What must the agent NOT do? Budget, scope, dependencies, style. -->

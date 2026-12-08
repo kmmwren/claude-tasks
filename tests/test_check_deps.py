@@ -373,3 +373,51 @@ def test_probe_keys_repeat_by_design_and_indented_lines_are_not_keys(tmp_path):
     path = root / "blocked" / "a.md"
     path.write_text(path.read_text().replace("---\n\n", "notes:\n  - id: 1\n  - id: 2\n---\n\n", 1))
     assert check_deps.check(root) == []
+
+
+# --- vendor evidence lint -------------------------------------------------------------------
+
+VENDOR_BODY = "## Goal\n\ng\n\n## Success criteria\n\n- [ ] ds_<vendor>_device maps every record\n"
+REAL_LINE = (
+    "- [ ] Real tenant: per-vendor linked/total on research tenant r07 via Snowflake: qualys 1/2\n"
+)
+
+
+def _vendor_kinds(root):
+    wanted = ("vendor-data-no-real-tenant", "real-tenant-via-ci")
+    return sorted((p.kind, p.brief) for p in check_deps.check(root) if p.kind in wanted)
+
+
+@pytest.mark.parametrize("status", ["ready", "in-progress", "blocked"])
+def test_an_open_vendor_data_brief_with_no_real_tenant_criterion_is_flagged(tmp_path, status):
+    extra = {"blocked_by": "[done-one]"} if status == "blocked" else {}
+    root = make_queue(
+        tmp_path,
+        {"v": {"status": status, "body": VENDOR_BODY, **extra}, "done-one": {"status": "done"}},
+    )
+    assert _vendor_kinds(root) == [("vendor-data-no-real-tenant", "v")]
+
+
+def test_a_vendor_data_brief_with_a_real_tenant_criterion_is_clean(tmp_path):
+    root = make_queue(tmp_path, {"v": {"body": VENDOR_BODY + REAL_LINE}})
+    assert _vendor_kinds(root) == []
+
+
+def test_a_done_or_non_vendor_brief_is_not_flagged_for_a_missing_criterion(tmp_path):
+    other = "## Goal\n\ng\n\n## Success criteria\n\n- [ ] tests green\n"
+    root = make_queue(
+        tmp_path, {"d": {"status": "done", "body": VENDOR_BODY}, "n": {"body": other}}
+    )
+    assert _vendor_kinds(root) == []
+
+
+def test_a_real_tenant_criterion_naming_circleci_is_flagged(tmp_path):
+    body = VENDOR_BODY + REAL_LINE.replace("via Snowflake", "via a CircleCI job")
+    root = make_queue(tmp_path, {"v": {"body": body}})
+    assert _vendor_kinds(root) == [("real-tenant-via-ci", "v")]
+
+
+def test_a_done_brief_with_a_ci_real_tenant_criterion_is_left_alone(tmp_path):
+    body = VENDOR_BODY + REAL_LINE.replace("via Snowflake", "via a CI job")
+    root = make_queue(tmp_path, {"v": {"status": "done", "body": body}})
+    assert _vendor_kinds(root) == []
