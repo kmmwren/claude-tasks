@@ -3,6 +3,10 @@
 ## Unreleased
 
 ### Fixed
+- **CI's mutation gate runs in minutes, not 70 to 100.** mutmut 3 runs only the tests that reach
+  each mutated function, where mutmut 2 re-ran the whole suite per mutant; its config moves from
+  `setup.cfg` to `[tool.mutmut]` and the job drops its Python 3.12 pin. The test job runs pytest
+  across all cores with pytest-xdist.
 - **A leftover checkout of a wip branch no longer defers every host land.** `host_land` cuts its throwaway
   worktree detached and sets the `wip/tasks-<slug>` upstream on the host, so a stale worktree holding that
   branch neither blocks the push nor moves.

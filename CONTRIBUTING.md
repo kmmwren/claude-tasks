@@ -5,7 +5,7 @@
 ```bash
 python3 -m venv .venv
 . .venv/bin/activate
-pip install pytest pytest-cov pytest-timeout ruff mypy "mutmut<3"
+pip install pytest pytest-cov pytest-timeout pytest-xdist ruff mypy "mutmut>=3.10"
 ```
 
 Requires Python 3.11+. The scripts are pure-stdlib and run directly (no install step);
@@ -17,7 +17,7 @@ import path.
 ```bash
 ruff check scripts/ tests/        # lint
 mypy scripts/                     # strict static typing
-pytest --cov=scripts --cov-report=term-missing   # tests + 100% coverage gate
+pytest -n auto --cov=scripts --cov-report=term-missing   # tests + 100% coverage gate
 ```
 
 All three must pass. Coverage is **100% of our own code** — declared exclusions only
@@ -28,14 +28,15 @@ All three must pass. Coverage is **100% of our own code** — declared exclusion
 Mutation testing proves the tests *assert* behaviour, not just execute it.
 
 ```bash
-mutmut run --paths-to-mutate "scripts/_paths.py,scripts/config.py"
+mutmut run
 mutmut results
 ```
 
-The CI gate requires **zero surviving mutants** on the dependency-resolution and config
-core. Note: `mutmut<3` does not yet run on Python 3.14 — use a 3.11–3.13 interpreter for
-mutation runs. Presentational/template strings (e.g. the board's embedded HTML) are not
-mutation-gated; they are covered by render assertions instead.
+`[tool.mutmut]` in `pyproject.toml` names the gated modules. mutmut records which tests reach
+each function and runs only those against its mutants, so a run costs minutes rather than the
+whole suite per mutant. The CI gate requires **every mutant killed** on the
+dependency-resolution and config core. Presentational/template strings (e.g. the board's
+embedded HTML) are not mutation-gated; they are covered by render assertions instead.
 
 ## Principles
 

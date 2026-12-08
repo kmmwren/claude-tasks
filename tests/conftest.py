@@ -1,12 +1,46 @@
+import importlib
+import importlib.abc
+import importlib.machinery
 import pathlib
 import shutil
 import sys
 import tempfile
+import tomllib
+import types
 
 import pytest
 
+ROOT = pathlib.Path(__file__).parent.parent
+
 # Make scripts/ importable without installing
-sys.path.insert(0, str(pathlib.Path(__file__).parent.parent / "scripts"))
+sys.path.insert(0, str(ROOT / "scripts"))
+
+
+class _GatedModulesUnderPackageName(importlib.abc.MetaPathFinder, importlib.abc.Loader):
+    """mutmut names a mutant by its file path (scripts._paths); the code imports it flat (_paths)."""
+
+    def __init__(self, names: frozenset[str]) -> None:
+        self._names = names
+
+    def find_spec(
+        self, fullname: str, path: object, target: object = None
+    ) -> importlib.machinery.ModuleSpec | None:
+        return importlib.machinery.ModuleSpec(fullname, self) if fullname in self._names else None
+
+    def create_module(self, spec: importlib.machinery.ModuleSpec) -> types.ModuleType:
+        return importlib.import_module(f"scripts.{spec.name}")
+
+    def exec_module(self, module: types.ModuleType) -> None:
+        """Already executed under its package name by create_module."""
+
+
+def _gated_module_names() -> frozenset[str]:
+    mutmut = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["mutmut"]
+    return frozenset(pathlib.Path(path).stem for path in mutmut["only_mutate"])
+
+
+if "mutmut" in sys.modules:
+    sys.meta_path.insert(0, _GatedModulesUnderPackageName(_gated_module_names()))
 
 
 @pytest.fixture(autouse=True)

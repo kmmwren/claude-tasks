@@ -14,12 +14,6 @@
       "description": "MAJOR version bumps require human review — CI catches breakage but not a malicious-but-passing dependency (supply-chain risk). Renovate opens the PR; a maintainer approves.",
       "matchUpdateTypes": ["major"],
       "automerge": false
-    },
-    {
-      "description": "Pin CI Python: mutmut<3 cannot run on 3.14, so do not bump the workflow python-version.",
-      "matchManagers": ["github-actions"],
-      "matchDepNames": ["python"],
-      "enabled": false
     }
   ]
 }

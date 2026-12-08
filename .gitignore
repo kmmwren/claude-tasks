@@ -10,6 +10,7 @@ htmlcov/
 .pytest_cache/
 .mutmut-cache
 mutmut-cache
+mutants/
 .mypy_cache/
 .ruff_cache/
 .claude/worktrees/
