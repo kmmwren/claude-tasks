@@ -64,7 +64,7 @@ class Recall:
         return f"route: recall {self.row.id} from {self.row.project}"
 
     def run(self) -> RouteRow:
-        held = self.landing.landed_path(pathlib.Path(self.row.to))
+        held = self.landing.landed_path(self.row)
         if held and pathlib.PurePosixPath(held).parent.name not in PLANNED:
             both = (
                 "; it is back here as well, so one copy must go by hand"

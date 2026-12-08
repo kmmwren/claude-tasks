@@ -19,8 +19,9 @@ from collections.abc import Sequence
 
 import git_sync
 import host_land
-from route_config import Mode, Route
-from route_state import RouteRow
+from _paths import TASK_DIRS, warn
+from route_config import PREFIX, Mode, Route
+from route_state import Refused, RouteRow
 from triage_brief import InboxBrief
 
 
@@ -84,15 +85,34 @@ class Copy:
     def _logged(self, today: str) -> str:
         return log_line(self.brief, self.route.project, today)
 
+    def holder(self) -> pathlib.Path | None:
+        """A file named like the brief in any status folder of the route's queue, which would shadow the copy."""
+        names = (self.route.queue / folder / self.brief.path.name for folder in TASK_DIRS)
+        return next((p for p in names if p.exists()), None)
+
     def write(self) -> None:
-        """FileExistsError when the target is there, so a copy never overwrites the project's own work."""
-        if self.target.exists():
-            raise FileExistsError(f"{self.target} already exists; {self.brief.id} not moved")
+        """FileExistsError when the queue already holds the id, so a copy never shadows the project's own work."""
+        held = self.holder()
+        if held:
+            raise FileExistsError(f"{held} already exists; {self.brief.id} not moved")
         self.target.parent.mkdir(parents=True, exist_ok=True)
         self.target.write_text(self.body + self._logged(self.today))
 
+    def rewrite(self, row: RouteRow) -> bool:
+        """Puts the brief's current text over the copy `row` made; True when that changed it, Refused when the file is not that copy."""
+        if not self.target.is_file() or not row.routed_copy(self.target.read_text()):
+            raise Refused(
+                f"{self.target} is not the copy routed from {row.source}; {row.id} not updated"
+            )
+        if self.target.read_text().startswith(self.body):
+            return False
+        self.target.write_text(self.body + self._logged(self.today))
+        return True
+
     def stands(self) -> bool:
         """True when the target is the copy an earlier run made of this brief, whatever day it made it."""
+        if not self.target.is_file():
+            return False
         logged = re.escape(self._logged("@@")).replace("@@", r"\d{4}-\d{2}-\d{2}")
         text = self.target.read_text()
         return (
@@ -181,7 +201,39 @@ def materialise(route: Route, rows: Sequence[RouteRow], root: pathlib.Path) -> l
         target = pathlib.Path(row.to)
         source = InboxBrief.read(row.current(root))
         if not target.exists() and source is not None:
-            Copy(source, route, stamp, target).write()
+            try:
+                Copy(as_routed(row, source, root), route, stamp, target).write()
+            except FileExistsError as err:
+                warn(f"{row.id} not re-copied: {err}", PREFIX)
         if target.exists():
             found.append(target)
     return found
+
+
+def as_routed(row: RouteRow, source: InboxBrief, root: pathlib.Path) -> InboxBrief:
+    """The source's current text at the path the row recorded, so its copy names the folder the route began in."""
+    return dataclasses.replace(source, path=root / row.source)
+
+
+def refresh(route: Route, rows: Sequence[RouteRow], root: pathlib.Path) -> list[RouteRow]:
+    """Re-copies each source edited since it was copied over its copy; returns the rows as of the text now copied.
+
+    A copy that is gone or is no longer the routed copy is warned about and left out, so its source stays.
+    """
+    stamp = today()
+    fresh = []
+    for row in rows:
+        source = InboxBrief.read(row.current(root))
+        if source is None or not row.edited(source):
+            continue
+        try:
+            changed = Copy(
+                as_routed(row, source, root), route, stamp, pathlib.Path(row.to)
+            ).rewrite(row)
+        except Refused as err:
+            warn(f"{row.id} not re-copied: {err}", PREFIX)
+            continue
+        if changed:
+            warn(f"{row.id} was edited after it was copied; re-copied into {row.project}", PREFIX)
+        fresh.append(row.recopied(source, stamp))
+    return fresh

@@ -30,6 +30,7 @@ class Verdict:
     brief: InboxBrief
     scores: tuple[Score, ...]
     shared: Score = Score(SHARED, 0, ())
+    placed: str = ""  # the project this brief was decided for, which outranks its scores
 
     @property
     def strong(self) -> list[Score]:
@@ -47,11 +48,12 @@ class Verdict:
 
     @property
     def move_to(self) -> str:
-        """The one route a brief belongs to without judgement: strong there, silent elsewhere, not also shared."""
+        """The route decided for the brief, else the one route it is strongly and solely about."""
         hits = self.scored
-        return (
+        scored = (
             hits[0].slug if len(hits) == 1 and self.strong and self.shared.points < STRONG else ""
         )
+        return self.placed or scored
 
     @property
     def ambiguous(self) -> bool:

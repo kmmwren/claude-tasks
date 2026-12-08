@@ -1,3 +1,4 @@
+import dataclasses
 import pathlib
 import sys
 
@@ -13,10 +14,11 @@ from route_deliver import (
     delivery_for,
     log_line,
     materialise,
+    refresh,
     relative_to,
     tagged,
 )
-from route_state import RouteRow
+from route_state import Refused, RouteRow
 from triage_brief import InboxBrief
 
 from tests.route_helpers import make_queue, published_root_queue, write_brief
@@ -272,3 +274,156 @@ def test_a_row_whose_source_and_copy_are_both_gone_is_skipped(tmp_path):
     row = RouteRow("b1", "ready/b1.md", "shop", str(queue / "ready" / "b1.md"), TODAY)
 
     assert materialise(route_to(queue), [row], source) == []
+
+
+def routed(queue: pathlib.Path, source: pathlib.Path) -> tuple[Copy, RouteRow]:
+    """The copy of a source brief into `queue`, written, with the row that recorded it."""
+    brief = InboxBrief.read(source)
+    assert brief is not None
+    copy = Copy.of(brief, route_to(queue), TODAY)
+    copy.write()
+    return copy, RouteRow(brief.id, f"ready/{brief.id}.md", "shop", str(copy.target), TODAY)
+
+
+def test_a_copy_finds_a_brief_of_its_name_in_any_status_folder_of_the_queue(tmp_path):
+    source, queue = make_queue(tmp_path, "src"), make_queue(tmp_path, "dst")
+    brief = inbox_brief(source)
+    copy = Copy.of(brief, route_to(queue), TODAY)
+    assert copy.holder() is None
+
+    theirs = write_brief(queue, "b1", folder="blocked")
+
+    assert copy.holder() == theirs
+
+
+def test_a_copy_refuses_an_id_the_queue_holds_in_another_folder(tmp_path):
+    source, queue = make_queue(tmp_path, "src"), make_queue(tmp_path, "dst")
+    brief = inbox_brief(source)
+    write_brief(queue, "b1", folder="parked")
+
+    with pytest.raises(FileExistsError, match="parked/b1.md already exists"):
+        Copy.of(brief, route_to(queue), TODAY).write()
+
+    assert not (queue / "ready" / "b1.md").exists()
+
+
+def test_a_rewrite_puts_the_sources_new_text_over_the_copy_it_made(tmp_path):
+    source, queue = make_queue(tmp_path, "src"), make_queue(tmp_path, "dst")
+    path = write_brief(source, "b1", body="first")
+    copy, row = routed(queue, path)
+    write_brief(source, "b1", body="second")
+    edited = InboxBrief.read(path)
+    assert edited is not None
+
+    assert Copy(edited, route_to(queue), TODAY, copy.target).rewrite(row)
+
+    text = copy.target.read_text()
+    assert "second" in text and "first" not in text and row.routed_copy(text)
+
+
+def test_a_rewrite_of_an_unchanged_copy_changes_nothing(tmp_path):
+    source, queue = make_queue(tmp_path, "src"), make_queue(tmp_path, "dst")
+    copy, row = routed(queue, write_brief(source, "b1"))
+    before = copy.target.read_text()
+
+    assert not copy.rewrite(row)
+
+    assert copy.target.read_text() == before
+
+
+def test_a_rewrite_refuses_a_file_that_is_not_the_copy_the_row_made(tmp_path):
+    source, queue = make_queue(tmp_path, "src"), make_queue(tmp_path, "dst")
+    copy, row = routed(queue, write_brief(source, "b1"))
+    write_brief(queue, "b1", body="the project's own work")
+
+    with pytest.raises(Refused, match="not the copy routed from ready/b1.md"):
+        copy.rewrite(row)
+
+    assert "the project's own work" in copy.target.read_text()
+
+
+def test_a_rewrite_refuses_a_copy_that_is_gone(tmp_path):
+    source, queue = make_queue(tmp_path, "src"), make_queue(tmp_path, "dst")
+    copy, row = routed(queue, write_brief(source, "b1"))
+    copy.target.unlink()
+
+    with pytest.raises(Refused, match="b1 not updated"):
+        copy.rewrite(row)
+
+
+def edited_row(tmp_path: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path, RouteRow, pathlib.Path]:
+    """A source, its published copy, the row that recorded the source's first text, and the source after an edit."""
+    source, queue = make_queue(tmp_path, "src"), make_queue(tmp_path, "dst")
+    path = write_brief(source, "b1", body="first")
+    first = InboxBrief.read(path)
+    assert first is not None
+    _, row = routed(queue, path)
+    row = dataclasses.replace(row, digest=first.digest)
+    write_brief(source, "b1", body="second")
+    return source, queue, row, path
+
+
+def test_refresh_recopies_an_edited_source_and_returns_its_row_at_the_new_text(tmp_path, capsys):
+    source, queue, row, path = edited_row(tmp_path)
+    edited = InboxBrief.read(path)
+    assert edited is not None
+
+    fresh = refresh(route_to(queue), [row], source)
+
+    assert [(r.id, r.digest, r.event) for r in fresh] == [("b1", edited.digest, "copied")]
+    assert "second" in (queue / "ready" / "b1.md").read_text()
+    assert "b1 was edited after it was copied; re-copied into shop" in capsys.readouterr().err
+
+
+def test_refresh_leaves_a_source_that_has_not_changed_alone(tmp_path, capsys):
+    source, queue, row, path = edited_row(tmp_path)
+    write_brief(source, "b1", body="first")
+
+    assert refresh(route_to(queue), [row], source) == []
+
+    assert "first" in (queue / "ready" / "b1.md").read_text()
+    assert capsys.readouterr().err == ""
+
+
+def test_refresh_skips_a_row_that_has_no_source_left(tmp_path):
+    source, queue, row, path = edited_row(tmp_path)
+    path.unlink()
+
+    assert refresh(route_to(queue), [row], source) == []
+
+
+def test_refresh_skips_a_row_that_never_recorded_a_digest(tmp_path):
+    source, queue, row, _ = edited_row(tmp_path)
+
+    assert refresh(route_to(queue), [dataclasses.replace(row, digest="")], source) == []
+
+
+def test_refresh_warns_and_skips_a_copy_that_is_not_the_one_the_row_made(tmp_path, capsys):
+    source, queue, row, _ = edited_row(tmp_path)
+    write_brief(queue, "b1", body="the project's own work")
+
+    assert refresh(route_to(queue), [row], source) == []
+
+    assert "b1 not re-copied" in capsys.readouterr().err
+
+
+def test_refresh_returns_the_row_of_a_copy_that_already_holds_the_edit(tmp_path, capsys):
+    source, queue, row, path = edited_row(tmp_path)
+    refresh(route_to(queue), [row], source)
+    capsys.readouterr()
+
+    fresh = refresh(route_to(queue), [row], source)
+
+    assert [r.id for r in fresh] == ["b1"] and capsys.readouterr().err == ""
+
+
+def test_a_missing_copy_whose_id_the_queue_holds_elsewhere_is_not_remade(tmp_path, capsys):
+    source, queue = make_queue(tmp_path, "src"), make_queue(tmp_path, "dst")
+    write_brief(source, "b1")
+    write_brief(queue, "b1", folder="blocked")
+    row = RouteRow("b1", "ready/b1.md", "shop", str(queue / "ready" / "b1.md"), TODAY)
+
+    assert materialise(route_to(queue), [row], source) == []
+
+    assert not (queue / "ready" / "b1.md").exists()
+    assert "b1 not re-copied" in capsys.readouterr().err

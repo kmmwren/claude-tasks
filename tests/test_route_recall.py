@@ -79,9 +79,9 @@ def test_a_recalled_brief_is_decided_generic_so_it_is_not_routed_again(tmp_path)
     recall(desk, "b1")
 
     assert desk.decisions.load()["b1"]["verdict"] == GENERIC
-    assert not desk.decisions.unjudged(
-        [route_recall.InboxBrief.read(desk.root / "ready" / "b1.md")]
-    )
+    brief = route_recall.InboxBrief.read(desk.root / "ready" / "b1.md")
+    assert brief is not None
+    assert desk.decisions.verdicts([brief]) == {"b1": GENERIC}
 
 
 def test_recall_refuses_a_brief_that_was_never_routed(tmp_path):

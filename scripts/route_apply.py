@@ -10,13 +10,13 @@ that is in no git repository has nothing to commit, so its changes stay on disk.
 import dataclasses
 import pathlib
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 
 import git_sync
 from _paths import warn
 from deps import fm
 from route_config import Route
-from route_deliver import Copy, delivery_for, materialise, relative_to, today
+from route_deliver import Copy, delivery_for, materialise, refresh, relative_to, today
 from route_landing import Landing
 from route_plan import routable
 from route_state import (
@@ -75,6 +75,7 @@ def copy_each(desk: Desk, route: Route, chosen: Sequence[InboxBrief]) -> Copies:
             route.project,
             str(copy.target),
             copy.today,
+            digest=brief.digest,
         )
         with desk.ledger.locked():
             desk.ledger.append([row])
@@ -128,19 +129,19 @@ def pointer_text(row: RouteRow, landing: Landing, front: Mapping[str, str]) -> s
     return (
         f"---\nid: {row.id}\nrouted-to: {row.project}\nrouted-on: {row.date}\n{carried}---\n\n"
         f"Moved from {row.source} into project {row.project}.\n\n"
-        f"{landing.url(pathlib.Path(row.to))}\n"
+        f"{landing.url(row)}\n"
     )
 
 
 def landed(desk: Desk) -> list[tuple[RouteRow, Landing]]:
-    """The pending routes whose copy the project queue's upstream now holds."""
+    """The pending routes whose copy the project queue's upstream now holds and whose source is unedited since."""
     landings: dict[pathlib.Path, Landing | None] = {}
     found = []
     for row in desk.ledger.pending():
         if row.queue not in landings:
             landings[row.queue] = Landing.of(row.queue)
         landing = landings[row.queue]
-        if landing and landing.holds(pathlib.Path(row.to)):
+        if landing and landing.holds(row) and not row.stale(desk.root):
             found.append((row, landing))
     return found
 
@@ -160,10 +161,29 @@ def _close_finished(desk: Desk, commit: bool) -> list[RouteRow]:
     return found
 
 
+def by_project(rows: Iterable[RouteRow]) -> dict[str, list[RouteRow]]:
+    grouped: dict[str, list[RouteRow]] = {}
+    for row in rows:
+        grouped.setdefault(row.project, []).append(row)
+    return grouped
+
+
+def _recopy_edited(desk: Desk) -> None:
+    """Re-copies each pending route's source edited since its copy, which a source that settled would lose."""
+    for project, rows in by_project(desk.ledger.pending()).items():
+        route = desk.table.find(project)
+        if route:
+            refresh(route, rows, desk.root)
+
+
 def settle(desk: Desk, commit: bool = True) -> list[RouteRow]:
-    """Replace each landed brief with a pointer to where it now lives, in one named commit."""
+    """Replace each landed brief with a pointer to where it now lives, in one named commit.
+
+    A source edited since it was copied is kept and re-copied; the next land delivers the edit.
+    """
     with desk.ledger.locked():
         _close_finished(desk, commit)
+        _recopy_edited(desk)
         return _settle(desk, commit)
 
 
@@ -209,25 +229,29 @@ def settle_quietly(desk: Desk) -> list[RouteRow]:
 def _publish(desk: Desk, project: str, rows: Sequence[RouteRow]) -> bool:
     """True when the project's copied briefs were made and published."""
     route = desk.table.find(project)
-    paths = materialise(route, rows, desk.root) if route else []
-    if not route or not paths:
+    if route is None:
         return False
-    return delivery_for(route).publish(paths, f"route: landing {len(paths)} brief(s)")
+    recopied = refresh(route, rows, desk.root)
+    paths = materialise(route, rows, desk.root)
+    if not paths:
+        return False
+    published = delivery_for(route).publish(paths, f"route: landing {len(paths)} brief(s)")
+    if published and recopied:
+        with desk.ledger.locked():
+            desk.ledger.append(recopied)
+    return published
 
 
 def land_routes(desk: Desk) -> list[str]:
     """Publishes every project's copied-but-unlanded briefs, then settles whatever reached its upstream."""
     held = {r.id for r, _ in landed(desk)}
-    waiting: dict[str, list[RouteRow]] = {}
-    for row in desk.ledger.pending():
-        if row.id not in held:
-            waiting.setdefault(row.project, []).append(row)
+    waiting = by_project(r for r in desk.ledger.pending() if r.id not in held)
     published = []
     for project, rows in waiting.items():
         try:
             if _publish(desk, project, rows):
                 published.append(project)
-        except OSError as err:
+        except (OSError, LedgerBusy) as err:
             warn(f"{project} could not be landed: {type(err).__name__}: {err}", "route")
     settle_quietly(desk)
     return published

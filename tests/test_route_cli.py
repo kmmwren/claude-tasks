@@ -353,3 +353,16 @@ def test_settle_names_a_brief_whose_copy_was_pushed_outside_the_router(tmp_path,
     assert cli(desk, "settle") == 0
 
     assert capsys.readouterr().out == "b1 -> shop\n"
+
+
+def test_a_project_decision_is_planned_and_applied_by_the_next_tick(tmp_path, capsys):
+    desk, cart = cart_desk(tmp_path)
+    write_brief(desk.root, "b1", body="nothing any route scores")
+    assert cli(desk, "decide", "b1", "cart") == 0
+
+    assert cli(desk, "plan") == 0
+    assert [m["id"] for m in out_json(capsys)["moves"]] == ["b1"]
+    assert cli(desk, "tick", "--no-judge") == 0
+
+    assert out_json(capsys)["applied"] == ["b1"]
+    assert (cart / "ready" / "b1.md").exists()

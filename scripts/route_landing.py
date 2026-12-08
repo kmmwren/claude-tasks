@@ -2,7 +2,8 @@
 route_landing.py: whether a route's copy has reached its queue's published branch.
 
 A copy has landed once the upstream of the queue's repository holds it, in whichever status folder
-the queue's own work has since moved it to. Until then the source brief stays where it is.
+the queue's own work has since moved it to. A file of the same name that is not the routed copy, such
+as the project's own brief of that id, is not it. Until the copy lands the source brief stays where it is.
 """
 
 import dataclasses
@@ -12,6 +13,7 @@ import subprocess
 
 import git_sync
 from _concurrency import NETWORK_TIMEOUT
+from route_state import RouteRow
 
 
 def _git(repo: pathlib.Path, *args: str) -> str | None:
@@ -53,23 +55,27 @@ class Landing:
     def rel(self, target: pathlib.Path) -> str:
         return str(target.resolve().relative_to(self.top.resolve()))
 
-    def landed_path(self, target: pathlib.Path) -> str | None:
-        """Where the upstream holds this brief, in whichever status folder of its queue it now sits."""
+    def landed_path(self, row: RouteRow) -> str | None:
+        """Where the upstream holds the copy this route made, in whichever status folder of its queue it now sits."""
+        target = pathlib.Path(row.to)
         queue = self.rel(target.parent.parent)
         prefix = "" if queue == "." else f"{queue}/"
         folders = _git(self.top, "ls-tree", "-d", "--name-only", f"{self.upstream}:{prefix}")
         names = [f"{prefix}{folder}/{target.name}" for folder in (folders or "").splitlines()]
         found = names and _git(self.top, "ls-tree", "--name-only", self.upstream, "--", *names)
-        return min(found.splitlines(), key=lambda path: path != self.rel(target)) if found else None
+        recorded_first = sorted(
+            (found or "").splitlines(), key=lambda path: path != self.rel(target)
+        )
+        return next((p for p in recorded_first if row.routed_copy(self.read(p) or "")), None)
 
-    def holds(self, target: pathlib.Path) -> bool:
-        return self.landed_path(target) is not None
+    def holds(self, row: RouteRow) -> bool:
+        return self.landed_path(row) is not None
 
     def read(self, path: str) -> str | None:
         """The upstream's text of a file, which `_git` returns without its final newline."""
         text = _git(self.top, "show", f"{self.upstream}:{path}")
         return None if text is None else text + "\n"
 
-    def url(self, target: pathlib.Path) -> str:
+    def url(self, row: RouteRow) -> str:
         branch = self.upstream.split("/", 1)[1]
-        return f"{self.web}/blob/{branch}/{self.landed_path(target) or self.rel(target)}"
+        return f"{self.web}/blob/{branch}/{self.landed_path(row) or self.rel(pathlib.Path(row.to))}"

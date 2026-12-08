@@ -1,3 +1,4 @@
+import dataclasses
 import json
 
 import pytest
@@ -142,24 +143,35 @@ def test_a_brief_is_judged_only_at_the_content_that_was_decided(tmp_path):
     write_brief(root, "b1", body="one")
     decisions = Decisions(root)
 
-    assert decisions.unjudged([read(root)])
+    assert decisions.verdicts([read(root)]) == {}
     decisions.record([(read(root), GENERIC)])
-    assert not decisions.unjudged([read(root)])
+    assert decisions.verdicts([read(root)]) == {"b1": GENERIC}
 
     write_brief(root, "b1", body="edited")
-    assert decisions.unjudged([read(root)])
+    assert decisions.verdicts([read(root)]) == {}
 
 
-def test_unjudged_keeps_the_undecided_briefs_in_order(tmp_path):
+def test_verdicts_name_only_the_briefs_decided_at_their_current_content(tmp_path):
     root = make_queue(tmp_path, "src")
     for brief_id in ("b1", "b2", "b3"):
         write_brief(root, brief_id, body=brief_id)
     decisions = Decisions(root)
-    decisions.record([(read(root, "b2"), GENERIC)])
+    decisions.record([(read(root, "b2"), "checkout"), (read(root, "b3"), ALERTED)])
+    write_brief(root, "b3", body="edited")
 
-    left = decisions.unjudged([read(root, "b1"), read(root, "b2"), read(root, "b3")])
+    found = decisions.verdicts([read(root, "b1"), read(root, "b2"), read(root, "b3")])
 
-    assert [b.id for b in left] == ["b1", "b3"]
+    assert found == {"b2": "checkout"}
+
+
+def test_a_stored_decision_without_a_verdict_reads_as_generic(tmp_path):
+    root = make_queue(tmp_path, "src")
+    write_brief(root, "b1")
+    decisions = Decisions(root)
+    decisions.path.parent.mkdir()
+    decisions.path.write_text(json.dumps({"b1": {"digest": read(root).digest}}))
+
+    assert decisions.verdicts([read(root)]) == {"b1": GENERIC}
 
 
 def test_recording_keeps_earlier_decisions_and_replaces_a_briefs_own(tmp_path):
@@ -192,7 +204,7 @@ def test_an_unreadable_decisions_file_reads_as_none_decided(tmp_path):
     decisions.path.write_text("{not json")
 
     assert decisions.load() == {}
-    assert decisions.unjudged([read(root)])
+    assert decisions.verdicts([read(root)]) == {}
 
 
 def test_a_desk_gathers_the_queues_routing_state(tmp_path):
@@ -214,10 +226,10 @@ def test_a_decisions_file_of_the_wrong_shape_reads_as_none_decided(tmp_path, sto
     decisions.path.parent.mkdir()
     decisions.path.write_text(stored)
 
-    assert decisions.unjudged([read(root, "b1")])
+    assert decisions.verdicts([read(root, "b1")]) == {}
     assert decisions.alerted() == set()
     decisions.record([(read(root, "b1"), GENERIC)])
-    assert not decisions.unjudged([read(root, "b1")])
+    assert decisions.verdicts([read(root, "b1")]) == {"b1": GENERIC}
 
 
 @pytest.mark.parametrize("bad", ["not json", '{"id": "x"}', "[1]"])
@@ -230,3 +242,63 @@ def test_a_ledger_line_that_cannot_be_read_is_skipped_with_a_warning(tmp_path, c
 
     assert [r.id for r in ledger.rows()] == ["a", "b"]
     assert "skipping routed.jsonl line 2" in capsys.readouterr().err
+
+
+def test_a_row_is_edited_when_the_source_no_longer_has_the_text_it_copied(tmp_path):
+    root = make_queue(tmp_path, "src")
+    write_brief(root, "b1", body="first")
+    copied = dataclasses.replace(row(), digest=read(root).digest)
+
+    assert not copied.edited(read(root))
+
+    write_brief(root, "b1", body="second")
+    assert copied.edited(read(root))
+
+
+def test_a_row_from_before_digests_were_recorded_is_never_edited(tmp_path):
+    root = make_queue(tmp_path, "src")
+    write_brief(root, "b1")
+
+    assert not row().edited(read(root))
+
+
+def test_a_row_is_stale_while_its_source_differs_from_what_was_copied(tmp_path):
+    root = make_queue(tmp_path, "src")
+    write_brief(root, "b1", body="first")
+    copied = dataclasses.replace(row(), digest=read(root).digest)
+    assert not copied.stale(root)
+
+    write_brief(root, "b1", body="second")
+
+    assert copied.stale(root)
+
+
+def test_a_row_whose_source_is_gone_is_not_stale(tmp_path):
+    root = make_queue(tmp_path, "src")
+
+    assert not dataclasses.replace(row(), digest="abc").stale(root)
+
+
+def test_a_recopied_row_carries_the_new_digest_and_day_as_a_copy(tmp_path):
+    root = make_queue(tmp_path, "src")
+    write_brief(root, "b1")
+    closed = dataclasses.replace(row(), event="closed", digest="old")
+
+    again = closed.recopied(read(root), "2026-12-09")
+
+    assert (again.event, again.date, again.digest) == ("copied", "2026-12-09", read(root).digest)
+    assert (again.id, again.source, again.to) == (closed.id, closed.source, closed.to)
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("body\n\n2026-12-01: routed from ready/b1.md into project checkout.\n", True),
+        ("body\n\n2026-12-01: routed from ready/b2.md into project checkout.\n", False),
+        ("body\n\n2026-12-01: routed from ready/b1.md into project search.\n", False),
+        ("2026-12-01: routed from ready/b1.md into project checkout. and more\n", False),
+        ("body only\n", False),
+    ],
+)
+def test_a_text_is_the_routed_copy_only_when_its_log_line_names_this_route(text, expected):
+    assert row().routed_copy(text) is expected

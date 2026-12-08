@@ -11,6 +11,7 @@ import contextlib
 import dataclasses
 import json
 import pathlib
+import re
 from collections.abc import Iterable, Iterator
 
 from _concurrency import atomic_write, exclusive_lock
@@ -23,6 +24,10 @@ STATE_DIR = ".routing"
 POINTERS = "routed"
 GENERIC = "generic"  # the verdict that leaves a brief where it is
 ALERTED = "alerted"  # the judge could not place it, so the owner was told
+KEPT = (
+    GENERIC,
+    ALERTED,
+)  # the verdicts that leave a brief in this queue; any other names a project
 ENDING = ("settled", "closed", "recalled")
 LOCK_WAIT_S = 60.0
 
@@ -49,9 +54,11 @@ class RouteRow:
     to: str
     date: str
     event: str = "copied"
+    digest: str = ""
 
     @classmethod
     def of(cls, row: dict[str, str]) -> "RouteRow":
+        """Rows written before the source digest was recorded read with none."""
         return cls(
             row["id"],
             row["from"],
@@ -59,6 +66,7 @@ class RouteRow:
             row["to"],
             row["date"],
             row.get("event", "copied"),
+            row.get("digest", ""),
         )
 
     def row(self) -> dict[str, str]:
@@ -69,6 +77,7 @@ class RouteRow:
             "to": self.to,
             "date": self.date,
             "event": self.event,
+            "digest": self.digest,
         }
 
     @property
@@ -89,6 +98,24 @@ class RouteRow:
 
     def ended(self, event: str, today: str) -> "RouteRow":
         return dataclasses.replace(self, date=today, event=event)
+
+    def edited(self, source: InboxBrief) -> bool:
+        """True when `source` is not the text this row copied; a row with no recorded digest never is."""
+        return bool(self.digest) and source.digest != self.digest
+
+    def stale(self, root: pathlib.Path) -> bool:
+        """True when the source has been edited since it was copied."""
+        source = InboxBrief.read(self.current(root))
+        return source is not None and self.edited(source)
+
+    def recopied(self, source: InboxBrief, today: str) -> "RouteRow":
+        """This route as of `source`, once its edit has reached the project's queue."""
+        return dataclasses.replace(self, date=today, event="copied", digest=source.digest)
+
+    def routed_copy(self, text: str) -> bool:
+        """True when `text` is the copy this route made: it carries the line the copy gained when it was written."""
+        where = f"routed from {re.escape(self.source)} into project {re.escape(self.project)}"
+        return re.search(rf"^\d{{4}}-\d{{2}}-\d{{2}}: {where}\.$", text, re.MULTILINE) is not None
 
 
 def pending_of(rows: Iterable[RouteRow]) -> list[RouteRow]:
@@ -163,10 +190,14 @@ class Decisions:
             return {}
         return {i: d for i, d in stored.items() if isinstance(d, dict)}
 
-    def unjudged(self, briefs: Iterable[InboxBrief]) -> list[InboxBrief]:
-        """The briefs whose current content has no decision yet, checked against one read of the file."""
+    def verdicts(self, briefs: Iterable[InboxBrief]) -> dict[str, str]:
+        """The verdict on each brief decided at its current content, from one read of the file."""
         stored = self.load()
-        return [b for b in briefs if stored.get(b.id, {}).get("digest") != b.digest]
+        return {
+            b.id: stored[b.id].get("verdict", GENERIC)
+            for b in briefs
+            if stored.get(b.id, {}).get("digest") == b.digest
+        }
 
     def record(self, decisions: Iterable[tuple[InboxBrief, str]]) -> None:
         fresh = {c.id: {"verdict": verdict, "digest": c.digest} for c, verdict in decisions}

@@ -12,7 +12,7 @@ import init_queue
 import route_judge
 from route_judge import JudgeOutcome, judge
 from route_plan import plan
-from route_state import Desk
+from route_state import Desk, RouteRow
 from triage_alerts import AlertLedger
 
 from tests.test_git_sync import git, make_repo
@@ -104,6 +104,17 @@ def published_root_queue(parent: pathlib.Path, name: str = "shop") -> pathlib.Pa
     publish(clone, "queue")
     subprocess.run(["git", "-C", str(clone), "branch", "-q", "-u", "origin/main"], check=True)
     return clone
+
+
+def routed_copy(
+    queue: pathlib.Path, brief_id: str = "b1", folder: str = "ready", body: str = ""
+) -> tuple[pathlib.Path, RouteRow]:
+    """A brief in `queue` carrying the line a routed copy gains, and the row that routed it from ready/."""
+    copy = write_brief(queue, brief_id, body=body, folder=folder)
+    copy.write_text(
+        copy.read_text() + f"\n{DAY}: routed from ready/{brief_id}.md into project shop.\n"
+    )
+    return copy, RouteRow(brief_id, f"ready/{brief_id}.md", "shop", str(copy), DAY.isoformat())
 
 
 def desk_routing_to(

@@ -1,7 +1,8 @@
 import json
 
 from route_plan import candidates, plan, routable
-from route_state import GENERIC, RouteRow
+from route_state import ALERTED, GENERIC, RouteRow
+from triage_brief import InboxBrief
 
 from tests.route_helpers import desk_with, make_queue, route_block, routing_block, write_brief
 
@@ -171,3 +172,97 @@ def test_a_brief_removed_mid_scan_is_skipped(tmp_path):
     gone.symlink_to(d.root / "ready" / "nowhere.md")
 
     assert ids(plan(d).moves) == ["fix-cart"]
+
+
+def decided(d, brief_id: str, verdict: str) -> None:
+    brief = InboxBrief.read(d.root / "ready" / f"{brief_id}.md")
+    assert brief is not None
+    d.decisions.record([(brief, verdict)])
+
+
+def test_a_brief_decided_for_a_project_is_a_move_there(tmp_path):
+    d = desk(tmp_path, CHECKOUT, SEARCH)
+    write_brief(d.root, "vague", body="nothing either route scores")
+    decided(d, "vague", "search")
+
+    result = plan(d)
+
+    assert ids(result.moves) == ["vague"] and result.moves[0].move_to == "search"
+    assert result.ambiguous == () and result.generic == 0
+
+
+def test_a_decided_move_overrides_what_the_scores_say(tmp_path):
+    d = desk(tmp_path, CHECKOUT, SEARCH)
+    write_brief(d.root, "split", title="cart-api and indexer")
+    decided(d, "split", "checkout")
+
+    result = plan(d)
+
+    assert ids(result.moves) == ["split"] and result.ambiguous == ()
+    assert set(result.to_json(d)["moves"][0]["scores"]) == {"checkout", "search"}
+
+
+def test_a_decided_move_follows_only(tmp_path):
+    d = desk(tmp_path, CHECKOUT, SEARCH)
+    write_brief(d.root, "vague")
+    decided(d, "vague", "search")
+
+    assert plan(d, only="checkout").moves == ()
+    assert ids(plan(d, only="search").moves) == ["vague"]
+
+
+def test_a_decided_move_is_dropped_once_the_brief_changes(tmp_path):
+    d = desk(tmp_path, CHECKOUT, SEARCH)
+    write_brief(d.root, "vague")
+    decided(d, "vague", "search")
+    write_brief(d.root, "vague", body="edited")
+
+    result = plan(d)
+
+    assert result.moves == () and result.generic == 1
+
+
+def test_a_decided_move_waits_while_the_brief_is_in_flight(tmp_path):
+    d = desk(tmp_path, CHECKOUT, SEARCH)
+    write_brief(d.root, "vague")
+    decided(d, "vague", "search")
+    d.ledger.append([copied("vague")])
+
+    assert plan(d).moves == ()
+
+
+def test_generic_and_alerted_verdicts_stay_out_of_the_plan(tmp_path):
+    d = desk(tmp_path, CHECKOUT, SEARCH)
+    write_brief(d.root, "kept", title="Fix the cart-api")
+    write_brief(d.root, "asked", title="cart-api and indexer")
+    decided(d, "kept", GENERIC)
+    decided(d, "asked", ALERTED)
+
+    result = plan(d)
+
+    assert result.moves == () and result.ambiguous == () and result.generic == 0
+
+
+def test_a_verdict_for_a_project_no_longer_declared_warns_and_is_undecided(tmp_path, capsys):
+    d = desk(tmp_path, CHECKOUT)
+    write_brief(d.root, "fix-cart", title="Fix the cart-api")
+    decided(d, "fix-cart", "retired")
+
+    result = plan(d)
+
+    assert ids(result.moves) == ["fix-cart"] and result.moves[0].move_to == "checkout"
+    assert "route: fix-cart was decided for 'retired', which takes no briefs" in (
+        capsys.readouterr().err
+    )
+
+
+def test_a_verdict_for_a_route_that_takes_no_briefs_is_undecided(tmp_path, capsys):
+    held = route_block("search", "{search}", terms=["indexer"], hold="freeze")
+    d = desk(tmp_path, CHECKOUT, held)
+    write_brief(d.root, "vague")
+    decided(d, "vague", "search")
+
+    result = plan(d)
+
+    assert result.moves == () and result.generic == 1
+    assert "'search', which takes no briefs" in capsys.readouterr().err

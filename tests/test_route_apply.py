@@ -20,6 +20,7 @@ from tests.route_helpers import (
     desk_routing_to,
     desk_with,
     make_queue,
+    publish,
     published_root_queue,
     route_block,
     write_brief,
@@ -411,3 +412,112 @@ def test_a_copy_record_the_source_will_not_commit_stops_the_apply(tmp_path, monk
 
     with pytest.raises(RouteNotCommitted, match="did not commit the copy record for b1"):
         apply(desk, "cart", ["b1"])
+
+
+def test_a_brief_whose_id_the_project_holds_in_another_folder_is_not_copied(tmp_path):
+    desk, cart = cart_desk(tmp_path)
+    source = write_brief(desk.root, "b1", body="mine")
+    theirs = write_brief(cart, "b1", folder="blocked", body="the project's own b1")
+
+    with pytest.raises(ApplyConflict, match="blocked/b1.md"):
+        apply(desk, "cart", ["b1"])
+
+    assert not (cart / "ready" / "b1.md").exists()
+    assert source.exists() and "the project's own b1" in theirs.read_text()
+    assert desk.ledger.rows() == []
+
+
+def test_an_unrelated_brief_of_the_same_id_in_another_folder_never_settles_the_source(tmp_path):
+    target = published_root_queue(tmp_path)
+    write_brief(target, "b1", folder="blocked", body="the project's own b1")
+    publish(target, "their b1")
+    desk = desk_routing_to(tmp_path, target)
+    source = write_brief(desk.root, "b1", body="shop work")
+    copy = target / "ready" / "b1.md"
+    desk.ledger.append([RouteRow("b1", "ready/b1.md", "shop", str(copy), "2026-12-01")])
+
+    assert settle(desk) == []
+
+    assert source.exists() and not (desk.root / POINTERS / "b1.md").exists()
+    assert events(desk) == [("b1", "copied")]
+
+
+def edited_after_copy(tmp_path):
+    """A source copied unpublished, then edited, whose stale copy was then pushed by someone else."""
+    target = published_root_queue(tmp_path)
+    desk = desk_routing_to(tmp_path, target)
+    source = write_brief(desk.root, "b1", body="first draft")
+    apply(desk, "shop", ["b1"], commit=False)
+    source.write_text(source.read_text().replace("first draft", "second draft"))
+    publish(target, "the stale copy lands")
+    return desk, target, source
+
+
+def test_a_source_edited_after_its_copy_is_not_deleted_when_the_stale_copy_lands(tmp_path, capsys):
+    desk, target, source = edited_after_copy(tmp_path)
+
+    assert settle(desk) == []
+
+    assert "second draft" in source.read_text()
+    assert "second draft" in (target / "ready" / "b1.md").read_text()
+    assert "route: b1 was edited after it was copied; re-copied into shop" in (
+        capsys.readouterr().err
+    )
+    assert events(desk) == [("b1", "copied")]
+
+
+def test_the_edit_of_a_recopied_source_is_published_before_the_source_goes(tmp_path):
+    desk, target, source = edited_after_copy(tmp_path)
+    settle(desk)
+
+    assert land_routes(desk) == ["shop"]
+
+    assert "second draft" in git(target, "show", "origin/main:ready/b1.md").stdout
+    assert events(desk)[-1] == ("b1", "settled") and not source.exists()
+
+
+def test_a_recopy_that_could_not_be_published_leaves_the_source_and_retries(tmp_path, monkeypatch):
+    desk, target, source = edited_after_copy(tmp_path)
+    settle(desk)
+    monkeypatch.setattr(
+        route_apply, "delivery_for", lambda route: type("D", (), {"publish": lambda *a: False})()
+    )
+
+    assert land_routes(desk) == []
+
+    assert source.exists() and events(desk) == [("b1", "copied")]
+
+
+def test_an_edited_source_whose_copy_the_project_moved_stays_and_warns(tmp_path, capsys):
+    desk, target, source = edited_after_copy(tmp_path)
+    (target / "ready" / "b1.md").rename(target / "blocked" / "b1.md")
+    publish(target, "the project blocks it")
+
+    assert settle(desk) == []
+
+    assert source.exists()
+    assert "b1 not re-copied" in capsys.readouterr().err
+
+
+def test_a_ledger_row_from_before_digests_were_recorded_still_settles(tmp_path):
+    target = published_root_queue(tmp_path)
+    desk = desk_routing_to(tmp_path, target)
+    source = write_brief(desk.root, "b1", body="shop work")
+    apply(desk, "shop", ["b1"], commit=False)
+    legacy = json.loads(desk.ledger.log.read_text())
+    del legacy["digest"]
+    desk.ledger.log.write_text(json.dumps(legacy) + "\n")
+    source.write_text(source.read_text() + "edited\n")
+    publish(target, "the copy lands")
+
+    assert [r.id for r in settle(desk)] == ["b1"]
+
+    assert not source.exists()
+
+
+def test_a_landing_with_no_copy_to_publish_publishes_nothing(tmp_path):
+    target = published_root_queue(tmp_path)
+    desk = desk_routing_to(tmp_path, target)
+    row = RouteRow("b1", "ready/b1.md", "shop", str(target / "ready" / "b1.md"), "2026-12-01")
+
+    assert route_apply._publish(desk, "shop", [row]) is False
