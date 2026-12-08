@@ -8,10 +8,12 @@ import itertools
 import os
 import pathlib
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterator
 from dataclasses import dataclass
 from enum import Enum
 from functools import cached_property
+
+from _paths import warn
 
 
 class Severity(Enum):
@@ -78,7 +80,9 @@ def _project_defaults(text: str, project_name: str) -> list[ProjectDefault]:
     return [
         ProjectDefault(tuple(k for k in path if k != project_name), _severity(value))
         for top, path, key, value in _paths(text)
-        if top in PROJECT_TESTS_KEYS and key == "+severity" and value.lower() in ("warn", "error")
+        if top in PROJECT_TESTS_KEYS
+        and key.lstrip("+") == "severity"
+        and value.lower() in ("warn", "error")
     ]
 
 
@@ -95,8 +99,7 @@ class DbtProject:
     test_paths: tuple[str, ...] = DEFAULT_TEST_PATHS
 
     @classmethod
-    def read(cls, path: pathlib.Path) -> "DbtProject":
-        text = path.read_text(errors="replace")
+    def parse(cls, path: pathlib.Path, text: str) -> "DbtProject":
         name = PROJECT_NAME.search(text)
         defaults = tuple(_project_defaults(text, name.group(1) if name else ""))
         return cls(path.parent, defaults, _test_paths(text))
@@ -148,9 +151,25 @@ class DbtRepo:
         return by_suffix
 
     @cached_property
+    def _texts(self) -> dict[pathlib.Path, str | None]:
+        return {}
+
+    def _text(self, path: pathlib.Path) -> str | None:
+        """The file's text, read once; an unreadable file warns, is skipped and reads as None."""
+        if path not in self._texts:
+            try:
+                self._texts[path] = path.read_text(errors="replace")
+            except OSError as e:
+                warn(f"cannot read {path} ({e.strerror or e}); skipping it", "dbt_severity")
+                self._texts[path] = None
+        return self._texts[path]
+
+    @cached_property
     def _projects(self) -> list[DbtProject]:
         found = (p for p in self._files[".yml"] if p.name == "dbt_project.yml")
-        return sorted((DbtProject.read(p) for p in found), key=lambda p: len(p.root.parts))
+        texts = ((p, self._text(p)) for p in found)
+        projects = (DbtProject.parse(p, text) for p, text in texts if text is not None)
+        return sorted(projects, key=lambda p: len(p.root.parts))
 
     @property
     def is_dbt(self) -> bool:
@@ -168,19 +187,20 @@ class DbtRepo:
         in_tests = (p for p in self._files[".sql"] if any(d.holds_test(p) for d in self._projects))
         out = []
         for path in (p for p in in_tests if p.stem == name):
-            config = SINGULAR_CONFIG.search(path.read_text(errors="replace"))
-            out.append(
-                self._or_default(
-                    path, SINGULAR_SEVERITY.search(config.group(1)) if config else None
-                )
-            )
+            if (text := self._text(path)) is None:
+                continue
+            config = SINGULAR_CONFIG.search(text)
+            word = SINGULAR_SEVERITY.search(config.group(1)) if config else None
+            out.append(self._or_default(path, word))
         return out
 
     def _declared(self, name: str) -> list[Severity]:
         entry = re.compile(rf"^\s*-?\s*(?:name:\s*)?['\"]?{re.escape(name)}['\"]?\s*:?\s*$")
         out = []
         for path in (*self._files[".yml"], *self._files[".yaml"]):
-            lines = path.read_text(errors="replace").splitlines()
+            if (text := self._text(path)) is None:
+                continue
+            lines = text.splitlines()
             for at in (i for i, line in enumerate(lines) if entry.match(line)):
                 block = "\n".join(_owner_block(lines, at))
                 out.append(self._or_default(path, YAML_SEVERITY.search(block)))
@@ -192,9 +212,3 @@ class DbtRepo:
         if not found:
             return None
         return Severity.WARN if Severity.WARN in found else Severity.ERROR
-
-
-def warn_severity_tests(repo: pathlib.Path, names: Iterable[str]) -> list[str]:
-    """The named tests that are warnings in `repo`: singular `config(severity='warn')`, yml `severity: warn` or a project `+severity: warn`."""
-    dbt = DbtRepo(repo)
-    return [n for n in names if dbt.severity(n) is Severity.WARN]

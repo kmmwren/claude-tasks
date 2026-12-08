@@ -3,9 +3,14 @@
 import pathlib
 
 import pytest
-from dbt_severity import DbtProject, DbtRepo, Severity, warn_severity_tests
+from dbt_severity import DbtProject, DbtRepo, Severity
 
 PROJECT = "name: proj\ntest-paths: ['dbt-tests']\n"
+
+
+def warn_severity_tests(repo: pathlib.Path, names: list[str]) -> list[str]:
+    dbt = DbtRepo(repo)
+    return [n for n in names if dbt.severity(n) is Severity.WARN]
 
 
 def write(root: pathlib.Path, rel: str, text: str) -> None:
@@ -98,7 +103,7 @@ def test_a_sql_file_outside_the_test_paths_is_not_a_singular_test(dbt):
 )
 def test_the_test_paths_come_from_the_project_and_default_to_tests(tmp_path, project, expected):
     write(tmp_path, "dbt_project.yml", project)
-    assert DbtProject.read(tmp_path / "dbt_project.yml").test_paths == expected
+    assert DbtProject.parse(tmp_path / "dbt_project.yml", project).test_paths == expected
 
 
 def test_a_project_wide_warn_covers_tests_beneath_it_unless_the_test_sets_error(projected):
@@ -127,3 +132,43 @@ def test_a_project_default_applies_to_a_yml_entry_without_its_own_severity(tmp_p
     write(repo, "dbt_project.yml", "name: p\ndata_tests:\n  p:\n    +severity: warn\n")
     write(repo, "models/s.yml", "x:\n  - plain_entry:\n      arguments: {}\n")
     assert warn_severity_tests(repo, ["plain_entry"]) == ["plain_entry"]
+
+
+def test_a_project_default_written_without_a_plus_is_still_a_default(tmp_path):
+    repo = tmp_path / "p"
+    write(repo, "dbt_project.yml", "name: p\ndata_tests:\n  p:\n    severity: warn\n")
+    write(repo, "tests/t_plain.sql", "select 1")
+    assert warn_severity_tests(repo, ["t_plain"]) == ["t_plain"]
+
+
+def test_an_unreadable_file_is_skipped_with_a_warning_naming_it(dbt, capsys):
+    (dbt / "dbt-tests" / "broken_link.sql").symlink_to(dbt / "nowhere.sql")
+    (dbt / "models" / "broken.yml").symlink_to(dbt / "nowhere.yml")
+    repo = DbtRepo(dbt)
+    assert repo.severity("broken_link") is None
+    assert repo.severity("singular_warn") is Severity.WARN
+    err = capsys.readouterr().err
+    assert "broken_link.sql" in err and "broken.yml" in err
+
+
+def test_an_unreadable_dbt_project_is_skipped_with_a_warning(tmp_path, capsys):
+    repo = tmp_path / "p"
+    repo.mkdir()
+    (repo / "dbt_project.yml").symlink_to(repo / "nowhere.yml")
+    assert not DbtRepo(repo).is_dbt
+    assert "dbt_project.yml" in capsys.readouterr().err
+
+
+def test_each_file_is_read_once_however_many_tests_are_asked_for(dbt, monkeypatch):
+    reads: list[pathlib.Path] = []
+    original = pathlib.Path.read_text
+
+    def counting(self, *args, **kwargs):
+        reads.append(self)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(pathlib.Path, "read_text", counting)
+    repo = DbtRepo(dbt)
+    for name in ("singular_warn", "yml_warn_entry", "singular_warn", "yml_warn_entry"):
+        repo.severity(name)
+    assert len(reads) == len(set(reads))

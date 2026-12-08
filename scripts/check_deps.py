@@ -64,7 +64,10 @@ from host_land import HostQueue, LandError
 from milestones import MilestonesError, milestone_titles
 from prose_dependency import decisions_dir, prose_problems
 from vendor_evidence import (
+    MISSING_REAL_TENANT,
+    VIA_CI,
     VendorDataPatterns,
+    VendorEvidenceConfig,
     depends_on_vendor_data,
     has_real_tenant_criterion,
     real_tenant_via_ci,
@@ -119,7 +122,7 @@ def check(
     queue = load_queue(root)
     known = {b.id for b in queue}
     done = done_ids(root, roots)
-    vendor_data = VendorDataPatterns.of_queue(root)
+    vendor_data = VendorEvidenceConfig.of_queue(root).patterns
     problems: list[Problem] = []
     graph = {b.id: dependency_edges(b, known) & known for b in queue}
     for cycle in find_cycles(graph):
@@ -245,12 +248,6 @@ def _brief_problems(
     return out
 
 
-NO_REAL_TENANT = "criteria depend on vendor data; add `- [ ] Real tenant: per-vendor linked/total from a query on real data: <vendor> <linked>/<total>`"
-REAL_TENANT_VIA_CI = (
-    "the `Real tenant:` criterion names CircleCI or a CI job; measure it with a query on real data"
-)
-
-
 def _vendor_evidence_problems(b: Brief, vendor_data: VendorDataPatterns) -> list[Problem]:
     """A vendor-data brief still to be done needs a `Real tenant:` criterion, and that criterion is no CI job."""
     open_work = b.status in ("ready", "in-progress", "blocked")
@@ -260,11 +257,11 @@ def _vendor_evidence_problems(b: Brief, vendor_data: VendorDataPatterns) -> list
         and not has_real_tenant_criterion(b.body)
     )
     findings = (
-        ("vendor-data-no-real-tenant", unevidenced, NO_REAL_TENANT),
+        ("vendor-data-no-real-tenant", unevidenced, MISSING_REAL_TENANT),
         (
             "real-tenant-via-ci",
             b.status != "done" and real_tenant_via_ci(b.body),
-            REAL_TENANT_VIA_CI,
+            VIA_CI,
         ),
     )
     return [Problem(kind, b.id, detail) for kind, found, detail in findings if found]

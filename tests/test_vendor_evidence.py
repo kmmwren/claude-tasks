@@ -8,6 +8,7 @@ from vendor_evidence import (
     RealTenantCriterion,
     VendorCount,
     VendorDataPatterns,
+    VendorEvidenceConfig,
     closing_problems,
     depends_on_vendor_data,
     error_test_names,
@@ -76,31 +77,31 @@ computed_patterns = ['\bacme_derived_\w*']
 
 
 def test_a_queue_names_its_own_vendor_datasets(tmp_path):
-    patterns = VendorDataPatterns.of_queue(queue_with(tmp_path, ACME))
+    patterns = VendorEvidenceConfig.of_queue(queue_with(tmp_path, ACME)).patterns
     assert depends_on_vendor_data(brief("- [ ] every acme_feed_detection maps"), patterns)
 
 
 def test_a_dataset_the_queue_computes_is_not_vendor_data(tmp_path):
-    patterns = VendorDataPatterns.of_queue(queue_with(tmp_path, ACME))
+    patterns = VendorEvidenceConfig.of_queue(queue_with(tmp_path, ACME)).patterns
     assert not depends_on_vendor_data(brief("- [ ] acme_derived_device resolves"), patterns)
 
 
 def test_a_computed_dataset_beside_a_vendor_one_still_counts(tmp_path):
-    patterns = VendorDataPatterns.of_queue(queue_with(tmp_path, ACME))
+    patterns = VendorEvidenceConfig.of_queue(queue_with(tmp_path, ACME)).patterns
     assert depends_on_vendor_data(
         brief("- [ ] acme_derived_device joins acme_feed_asset"), patterns
     )
 
 
 def test_a_queue_without_the_section_uses_the_generic_phrases(tmp_path):
-    patterns = VendorDataPatterns.of_queue(queue_with(tmp_path, 'name = "q"\n'))
+    patterns = VendorEvidenceConfig.of_queue(queue_with(tmp_path, 'name = "q"\n')).patterns
     assert patterns == VendorDataPatterns.generic()
 
 
 def test_a_bad_pattern_warns_and_is_skipped(tmp_path, capsys):
-    patterns = VendorDataPatterns.of_queue(
+    patterns = VendorEvidenceConfig.of_queue(
         queue_with(tmp_path, "[vendor_evidence]\ndata_patterns = ['(']\n")
-    )
+    ).patterns
     assert patterns == VendorDataPatterns.generic()
     assert "is not a regex" in capsys.readouterr().err
 
@@ -123,7 +124,7 @@ def test_a_malformed_section_warns_and_falls_back_to_the_generic_phrases(
     tmp_path, capsys, config, warning
 ):
     root = queue_with(tmp_path, config)
-    assert VendorDataPatterns.of_queue(root) == VendorDataPatterns.generic()
+    assert VendorEvidenceConfig.of_queue(root) == VendorEvidenceConfig.generic()
     text = brief("- [x] error test `some_test_name` fails", "- [x] vendor records map")
     assert closing_problems(text, root) == [ve.MISSING_REAL_TENANT]
     assert warning in capsys.readouterr().err
@@ -394,5 +395,91 @@ def test_real_tenant_and_error_test_problems_are_reported_together(dbt_queue):
     assert len(closing_problems(text, dbt_queue)) == 2
 
 
-def test_the_module_exports_the_hook_api():
-    assert {"depends_on_vendor_data", "real_tenant_problems", "error_test_names"} <= set(dir(ve))
+# --- the queue's config, parsed once --------------------------------------------------------
+
+
+def test_the_config_holds_the_patterns_and_the_repo_roots_of_the_queue(tmp_path):
+    config = VendorEvidenceConfig.of_queue(queue_with(tmp_path, ACME + 'repo_roots = ["repos"]\n'))
+    assert config.repo_roots == (tmp_path / "repos",)
+    assert depends_on_vendor_data(brief("- [ ] every acme_feed_detection maps"), config.patterns)
+
+
+def test_the_config_is_frozen_and_generic_without_a_queue():
+    config = VendorEvidenceConfig.of_queue(None)
+    assert config == VendorEvidenceConfig.generic() and config.repo_roots == ()
+    with pytest.raises(AttributeError):
+        config.repo_roots = ()  # type: ignore[misc]
+
+
+def test_closing_problems_reads_the_queue_config_once(tmp_path, monkeypatch):
+    root = queue_with(tmp_path, ACME)
+    reads = []
+    original = ve.load_config_or_defaults
+    monkeypatch.setattr(ve, "load_config_or_defaults", lambda *a: reads.append(a) or original(*a))
+    closing_problems(brief("- [x] error test `a_test_name` fails"), root)
+    assert len(reads) == 1
+
+
+# --- an error test in a brief that names no repo --------------------------------------------
+
+
+def queue_in(checkout: pathlib.Path) -> pathlib.Path:
+    """An empty-config queue in a `queue` folder of the checkout."""
+    (checkout / "queue").mkdir()
+    return queue_with(checkout / "queue", "")
+
+
+@pytest.fixture()
+def checkout(tmp_path):
+    """A git checkout holding a dbt project with a warning test, and a queue inside it."""
+    (tmp_path / ".git").mkdir()
+    write(tmp_path, "dbt_project.yml", "name: p\n")
+    write(tmp_path, "tests/singular_warn.sql", "{{ config(severity='warn') }}\nselect 1")
+    return queue_in(tmp_path)
+
+
+def test_a_brief_with_no_repo_is_checked_against_the_checkout_holding_its_queue(checkout):
+    [problem] = closing_problems(brief("- [x] error test `singular_warn` fails"), checkout)
+    assert "`singular_warn` is severity warn" in problem
+
+
+def test_an_unchecked_error_test_is_named_in_a_warning(tmp_path, capsys):
+    (tmp_path / ".git").mkdir()
+    root = queue_in(tmp_path)
+    assert closing_problems(brief("- [x] error test `singular_warn` fails"), root) == []
+    err = capsys.readouterr().err
+    assert "singular_warn" in err and "not checked" in err and "no dbt project" in err
+
+
+def test_a_brief_with_no_repo_and_no_checkout_warns_it_is_not_checked(tmp_path, capsys):
+    text = brief("- [x] error test `singular_warn` fails")
+    assert closing_problems(text, queue_with(tmp_path, "")) == []
+    assert "singular_warn" in capsys.readouterr().err
+
+
+def test_a_repo_not_under_any_root_names_the_unchecked_test(tmp_path, capsys):
+    root = queue_with(tmp_path, '[vendor_evidence]\nrepo_roots = ["repos"]\n')
+    closing_problems(error_test_brief("singular_warn"), root)
+    assert "singular_warn" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("slug", ["acme/.", "acme/..", ".."])
+def test_a_repo_slug_ending_in_a_dot_segment_names_no_checkout(tmp_path, capsys, slug):
+    root = queue_with(tmp_path, '[vendor_evidence]\nrepo_roots = ["repos"]\n')
+    write(root, "dbt_project.yml", "name: p\n")
+    write(root, "tests/singular_warn.sql", "{{ config(severity='warn') }}")
+    (root / "repos").mkdir()
+    assert closing_problems(error_test_brief("singular_warn", repo=slug), root) == []
+    assert "singular_warn" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "- [x] Real tenant: not a CI job, a query on real data: acme 1/1",
+        "- [x] Real tenant: never in CI, a query on real data: acme 1/1",
+        "- [x] Real tenant: this is not a CircleCI count: acme 1/1",
+    ],
+)
+def test_a_negated_ci_mention_is_not_via_ci(line):
+    assert not real_tenant_via_ci(brief(line))

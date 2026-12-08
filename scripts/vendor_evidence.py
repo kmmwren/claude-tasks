@@ -1,16 +1,15 @@
 """vendor_evidence: a brief that rests on vendor data is closed on real-tenant counts, and an "error test" is one.
 
-`closing_problems(text, root, brief_path)` is what `move_brief` and `DoneBackstop` refuse on; hooks import the parts:
-`depends_on_vendor_data(text)`, `real_tenant_problems(text)` and `error_test_names(text)`. Each returns what is
+`closing_problems(text, root, brief_path)` is what `move_brief` and `DoneBackstop` refuse on; it returns what is
 wrong, so an empty result means clear. A queue tunes it in tasks.toml `[vendor_evidence]`: `data_patterns`,
-`computed_patterns` and `repo_roots`. The dbt severity reading is `dbt_severity`. Stdlib only.
+`computed_patterns` and `repo_roots`, read once into a `VendorEvidenceConfig`. The dbt severity reading is
+`dbt_severity`. Stdlib only.
 """
 
 import pathlib
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from typing import Any
 
 from _paths import warn
 from config import load_config_or_defaults
@@ -38,6 +37,11 @@ COUNT_ITEM = re.compile(r"([A-Za-z][\w.-]*)\s+(\d[\d,]*)\s*/\s*(\d[\d,]*)")
 CI_NAMED = re.compile(
     r"(?i:circle\s*-?ci)|\bCI\s+(?:job|run|pipeline)s?\b"
     r"|\b(?:in|on)\s+(?:the\s+)?CI\b(?!\s+(?:table|record|class|item)s?\b)"
+)
+# "not a CI job" says the count did not come from one.
+NEGATED_CI = re.compile(
+    r"\b(?:not|never|no)\s+(?:(?:a|an|the|in|on|via|from)\s+)*(?:CI\s+(?:job|run|pipeline)s?|CI|circle\s*-?ci)\b",
+    re.I,
 )
 MISSING_REAL_TENANT = (
     "its criteria depend on vendor data but none is a `Real tenant:` line; add `- [ ] Real tenant: "
@@ -121,7 +125,7 @@ class RealTenantCriterion:
 
     @property
     def via_ci(self) -> bool:
-        return bool(CI_NAMED.search(self.line))
+        return bool(CI_NAMED.search(NEGATED_CI.sub(" ", self.line)))
 
     @property
     def problems(self) -> list[str]:
@@ -159,7 +163,7 @@ def _compiled(patterns: Iterable[str]) -> tuple[re.Pattern[str], ...]:
     return tuple(out)
 
 
-def _section(root: pathlib.Path | None) -> Mapping[str, Any]:
+def _table(root: pathlib.Path | None) -> Mapping[str, object]:
     """The queue's `[vendor_evidence]` table; anything but a table warns and counts as absent."""
     if root is None:
         return {}
@@ -170,11 +174,11 @@ def _section(root: pathlib.Path | None) -> Mapping[str, Any]:
     return {}
 
 
-def _strings(section: Mapping[str, Any], key: str) -> tuple[str, ...]:
+def _strings(table: Mapping[str, object], key: str) -> tuple[str, ...]:
     """The list of strings under `key`; any other value warns and counts as absent."""
-    value = section.get(key, [])
+    value = table.get(key, [])
     if isinstance(value, list) and all(isinstance(v, str) for v in value):
-        return tuple(value)
+        return tuple(str(v) for v in value)
     warn(f"[{CONFIG_SECTION}] {key} must be a list of strings; ignoring it", CONFIG_SECTION)
     return ()
 
@@ -193,13 +197,9 @@ class VendorDataPatterns:
         return cls(_compiled(GENERIC_VENDOR_DATA))
 
     @classmethod
-    def of_section(cls, section: Mapping[str, Any]) -> "VendorDataPatterns":
-        data = (*GENERIC_VENDOR_DATA, *_strings(section, "data_patterns"))
-        return cls(_compiled(data), _compiled(_strings(section, "computed_patterns")))
-
-    @classmethod
-    def of_queue(cls, root: pathlib.Path | None) -> "VendorDataPatterns":
-        return cls.of_section(_section(root))
+    def of_table(cls, table: Mapping[str, object]) -> "VendorDataPatterns":
+        data = (*GENERIC_VENDOR_DATA, *_strings(table, "data_patterns"))
+        return cls(_compiled(data), _compiled(_strings(table, "computed_patterns")))
 
     def names_vendor_data(self, line: str) -> bool:
         for computed in self.computed:
@@ -208,6 +208,29 @@ class VendorDataPatterns:
 
 
 GENERIC = VendorDataPatterns.generic()
+
+
+@dataclass(frozen=True)
+class VendorEvidenceConfig:
+    """A queue's `[vendor_evidence]` table, parsed once: its vendor-data patterns and where `requires-repo` repos live."""
+
+    patterns: VendorDataPatterns
+    repo_roots: tuple[pathlib.Path, ...] = ()
+
+    @classmethod
+    def generic(cls) -> "VendorEvidenceConfig":
+        return cls(GENERIC)
+
+    @classmethod
+    def of_queue(cls, root: pathlib.Path | None) -> "VendorEvidenceConfig":
+        """A relative `repo_roots` entry sits beside the queue; no queue means the generic phrases and no repos."""
+        table = _table(root)
+        roots = (
+            tuple(root / pathlib.Path(r).expanduser() for r in _strings(table, "repo_roots"))
+            if root
+            else ()
+        )
+        return cls(VendorDataPatterns.of_table(table), roots)
 
 
 def depends_on_vendor_data(text: str, patterns: VendorDataPatterns = GENERIC) -> bool:
@@ -240,25 +263,41 @@ def error_test_names(text: str) -> list[str]:
     return list(dict.fromkeys(found))
 
 
-def _repo_roots(root: pathlib.Path | None, section: Mapping[str, Any]) -> tuple[pathlib.Path, ...]:
-    """The directories a `requires-repo:` slug is looked up under; a relative one sits beside the queue."""
-    if root is None:
-        return ()
-    return tuple(root / pathlib.Path(r).expanduser() for r in _strings(section, "repo_roots"))
+def _named_repo(slug: str, repo_roots: tuple[pathlib.Path, ...]) -> pathlib.Path | None:
+    """The first `repo_roots` directory named like the slug's last segment; `.` and `..` name no repo."""
+    name = slug.rstrip("/").rsplit("/", 1)[-1]
+    if name in ("", ".", ".."):
+        return None
+    return next((p for r in repo_roots if (p := r / name).is_dir()), None)
 
 
-def _dbt_repo(text: str, repo_roots: Sequence[pathlib.Path]) -> DbtRepo | None:
-    """The dbt checkout `requires-repo:` names; None when it names none, none is found or it has no dbt project."""
-    slug = fm(text).get("requires-repo", "")
-    found = (r / slug.rsplit("/", 1)[-1] for r in repo_roots if slug)
-    repo = next((p for p in found if p.is_dir()), None)
+def _enclosing_checkout(root: pathlib.Path | None) -> pathlib.Path | None:
+    """The git checkout the queue sits in, for a brief that names no repo."""
+    return next((p for p in (root, *root.parents) if (p / ".git").exists()), None) if root else None
+
+
+def _why_unchecked(slug: str, repo: pathlib.Path | None) -> str:
     if slug and repo is None:
-        warn(
-            f"requires-repo {slug!r} is not under any [{CONFIG_SECTION}] repo_roots; its error tests are not checked",
-            CONFIG_SECTION,
-        )
+        return f"requires-repo {slug!r} is not under any [{CONFIG_SECTION}] repo_roots"
+    if repo is None:
+        return "the brief has no `requires-repo:` and its queue is in no git checkout"
+    return f"{repo} holds no dbt project"
+
+
+def _dbt_repo(
+    text: str, config: VendorEvidenceConfig, root: pathlib.Path | None, names: list[str]
+) -> DbtRepo | None:
+    """The dbt checkout `requires-repo:` names, else the one holding the queue; None, with a warning naming `names`, when neither has a dbt project."""
+    slug = fm(text).get("requires-repo", "")
+    repo = _named_repo(slug, config.repo_roots) if slug else _enclosing_checkout(root)
     dbt = DbtRepo(repo) if repo else None
-    return dbt if dbt and dbt.is_dbt else None
+    if dbt and dbt.is_dbt:
+        return dbt
+    warn(
+        f"error test(s) {', '.join(names)} not checked: {_why_unchecked(slug, repo)}",
+        CONFIG_SECTION,
+    )
+    return None
 
 
 def _undetermined(name: str) -> str:
@@ -277,10 +316,12 @@ def _test_problem(name: str, dbt: DbtRepo) -> str | None:
     return None
 
 
-def error_test_problems(text: str, repo_roots: Sequence[pathlib.Path] = ()) -> list[str]:
-    """Each named error test that is a dbt warning, or not found; only a brief whose repo holds a dbt project is checked."""
+def error_test_problems(
+    text: str, config: VendorEvidenceConfig, root: pathlib.Path | None = None
+) -> list[str]:
+    """Each named error test that is a dbt warning, or not found; a brief whose repo holds no dbt project is not checked."""
     names = error_test_names(text)
-    dbt = _dbt_repo(text, repo_roots) if names else None
+    dbt = _dbt_repo(text, config, root, names) if names else None
     return [p for n in names if dbt and (p := _test_problem(n, dbt))]
 
 
@@ -288,8 +329,9 @@ def closing_problems(
     text: str, root: pathlib.Path | None = None, brief_path: pathlib.Path | None = None
 ) -> list[str]:
     """Everything that stops the brief closing as done: missing or zero real-tenant counts, a warning called an error test."""
-    section = _section(root)
-    patterns = VendorDataPatterns.of_section(section)
-    errors = error_test_problems(text, _repo_roots(root, section))
-    problems = [*real_tenant_problems(text, patterns), *errors]
+    config = VendorEvidenceConfig.of_queue(root)
+    problems = [
+        *real_tenant_problems(text, config.patterns),
+        *error_test_problems(text, config, root),
+    ]
     return [f"{brief_path.stem}: {p}" for p in problems] if brief_path else problems
