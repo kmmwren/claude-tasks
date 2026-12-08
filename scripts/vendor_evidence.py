@@ -255,11 +255,19 @@ def real_tenant_problems(text: str, patterns: VendorDataPatterns = GENERIC) -> l
 
 
 ERROR_TEST = re.compile(r"error tests?\s+`?([A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+)`?", re.I)
+SEVERITY_ERROR_TEST = re.compile(
+    r"\btests?\s+`([A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+)`(?=[^.;]*\bseverity\s+error\b)", re.I
+)
 
 
 def error_test_names(text: str) -> list[str]:
-    """The test each Success criteria line names right after "error test", backticked or plain snake_case, once each."""
-    found = (name for line in criteria_lines(text) for name in ERROR_TEST.findall(line))
+    """Each test a Success criteria line calls an "error test" or says is "severity error", once each."""
+    found = (
+        name
+        for line in criteria_lines(text)
+        for pattern in (ERROR_TEST, SEVERITY_ERROR_TEST)
+        for name in pattern.findall(line)
+    )
     return list(dict.fromkeys(found))
 
 
@@ -276,9 +284,7 @@ def _enclosing_checkout(root: pathlib.Path | None) -> pathlib.Path | None:
     return next((p for p in (root, *root.parents) if (p / ".git").exists()), None) if root else None
 
 
-def _why_unchecked(slug: str, repo: pathlib.Path | None) -> str:
-    if slug and repo is None:
-        return f"requires-repo {slug!r} is not under any [{CONFIG_SECTION}] repo_roots"
+def _why_unchecked(repo: pathlib.Path | None) -> str:
     if repo is None:
         return "the brief has no `requires-repo:` and its queue is in no git checkout"
     return f"{repo} holds no dbt project"
@@ -287,22 +293,32 @@ def _why_unchecked(slug: str, repo: pathlib.Path | None) -> str:
 def _dbt_repo(
     text: str, config: VendorEvidenceConfig, root: pathlib.Path | None, names: list[str]
 ) -> DbtRepo | None:
-    """The dbt checkout `requires-repo:` names, else the one holding the queue; None, with a warning naming `names`, when neither has a dbt project."""
+    """The dbt checkout `requires-repo:` names, else the one holding the queue; None, warning, when it has no dbt project.
+
+    Raises UnresolvedRepo when the named repo is under no `repo_roots` entry."""
     slug = fm(text).get("requires-repo", "")
     repo = _named_repo(slug, config.repo_roots) if slug else _enclosing_checkout(root)
     dbt = DbtRepo(repo) if repo else None
     if dbt and dbt.is_dbt:
         return dbt
+    if slug and repo is None:
+        raise UnresolvedRepo(
+            f"requires-repo {slug!r} is not under any [{CONFIG_SECTION}] repo_roots"
+        )
     warn(
-        f"error test(s) {', '.join(names)} not checked: {_why_unchecked(slug, repo)}",
+        f"error test(s) {', '.join(names)} not checked: {_why_unchecked(repo)}",
         CONFIG_SECTION,
     )
     return None
 
 
-def _undetermined(name: str) -> str:
+class UnresolvedRepo(Exception):
+    """The brief names a repo that no `repo_roots` entry holds, so its error tests cannot be looked up."""
+
+
+def _undetermined(name: str, why: str = "no such test in the brief's dbt repo") -> str:
     return (
-        f"COULD NOT DETERMINE whether error test `{name}` can fail: no such test in the brief's dbt repo; "
+        f"COULD NOT DETERMINE whether error test `{name}` can fail: {why}; "
         "set `requires-repo:` to the repo that holds it, or rewrite the criterion without 'error test'"
     )
 
@@ -319,9 +335,14 @@ def _test_problem(name: str, dbt: DbtRepo) -> str | None:
 def error_test_problems(
     text: str, config: VendorEvidenceConfig, root: pathlib.Path | None = None
 ) -> list[str]:
-    """Each named error test that is a dbt warning, or not found; a brief whose repo holds no dbt project is not checked."""
+    """Each named error test that is a dbt warning, not found, or in a named repo that cannot be found.
+
+    A found repo with no dbt project holds non-dbt tests, so it is not checked."""
     names = error_test_names(text)
-    dbt = _dbt_repo(text, config, root, names) if names else None
+    try:
+        dbt = _dbt_repo(text, config, root, names) if names else None
+    except UnresolvedRepo as unresolved:
+        return [_undetermined(n, str(unresolved)) for n in names]
     return [p for n in names if dbt and (p := _test_problem(n, dbt))]
 
 

@@ -14,8 +14,9 @@
   produced, or a vendor with no records is a named problem. A criterion that says "error test <name>" is looked
   up in the brief's `requires-repo` checkout (found under `[vendor_evidence] repo_roots`), or, with no
   `requires-repo`, in the checkout holding the queue; the guard reads dbt severity from the singular test, yml
-  entry or `dbt_project.yml` default and refuses a test that only warns or cannot be found. A repo with no dbt
-  project, or an unreadable file, is skipped with a warning naming the tests left unchecked. Won't-do,
+  entry or `dbt_project.yml` default and refuses a test that only warns, cannot be found, or sits in a
+  `requires-repo` no `repo_roots` entry holds. A found repo with no dbt project, or an unreadable file, is not
+  checked, with a warning naming it. Won't-do,
   superseded and duplicate closes claim no completion and skip the check. `[vendor_evidence] data_patterns` and
   `computed_patterns` name a queue's own vendor datasets, and `check_deps` flags a vendor-data brief with no
   `Real tenant:` criterion or one that names a CI job.

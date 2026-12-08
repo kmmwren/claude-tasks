@@ -455,7 +455,9 @@ needs a linked count above zero. A criterion that says the figure came from CI i
 `error test <name>` criterion is checked against the `requires-repo` checkout (found under `repo_roots`), or the
 checkout that holds the queue when the brief has no `requires-repo`: the test must not be severity warn, read from
 its singular test file, yml entry or `dbt_project.yml`, and a named error test that cannot be found there is
-refused too. A repo with no dbt project is skipped with a warning naming the unchecked tests. A wrong-typed
+refused too, as is one whose `requires-repo` no `repo_roots` entry holds. A criterion saying a test is
+`severity error` counts as naming an error test. A found repo with no dbt project is not checked, with a
+warning naming the tests. A wrong-typed
 `[vendor_evidence]` value warns and the generic patterns apply.
 
 Triage moves briefs, never deletes them. A brief whose own evidence says it is finished (every referenced

@@ -297,6 +297,14 @@ def test_a_name_later_on_the_line_is_not_the_error_test():
     assert error_test_names(text) == ["a_real_test"]
 
 
+def test_a_test_a_criterion_says_is_severity_error_is_an_error_test():
+    text = brief(
+        "- [ ] The dbt test `vuln_detection_every_record_has_a_device` is severity error, not warn",
+        "- [ ] dbt test `other_check` runs; severity error is set elsewhere",
+    )
+    assert error_test_names(text) == ["vuln_detection_every_record_has_a_device"]
+
+
 def test_plain_words_and_lines_without_error_test_name_nothing():
     text = brief(
         "- [ ] error test: `Moderate` maps to medium", "- [ ] dbt test `some_other_test` runs"
@@ -357,10 +365,12 @@ def test_an_error_test_in_a_brief_with_no_repo_is_not_checked(tmp_path):
     assert closing_problems(text) == []
 
 
-def test_a_repo_not_under_any_root_warns_and_is_not_checked(tmp_path, capsys):
+def test_an_error_test_in_a_repo_not_under_any_root_is_refused(tmp_path):
     root = queue_with(tmp_path, '[vendor_evidence]\nrepo_roots = ["repos"]\n')
-    assert closing_problems(error_test_brief("singular_warn"), root) == []
-    assert "not under any [vendor_evidence] repo_roots" in capsys.readouterr().err
+    [problem] = closing_problems(error_test_brief("singular_warn"), root)
+    assert (
+        "COULD NOT DETERMINE" in problem and "not under any [vendor_evidence] repo_roots" in problem
+    )
 
 
 def test_a_repo_roots_entry_is_expanded_and_the_first_holder_wins(tmp_path, monkeypatch):
@@ -457,20 +467,20 @@ def test_a_brief_with_no_repo_and_no_checkout_warns_it_is_not_checked(tmp_path, 
     assert "singular_warn" in capsys.readouterr().err
 
 
-def test_a_repo_not_under_any_root_names_the_unchecked_test(tmp_path, capsys):
+def test_a_repo_not_under_any_root_names_the_refused_test(tmp_path):
     root = queue_with(tmp_path, '[vendor_evidence]\nrepo_roots = ["repos"]\n')
-    closing_problems(error_test_brief("singular_warn"), root)
-    assert "singular_warn" in capsys.readouterr().err
+    [problem] = closing_problems(error_test_brief("singular_warn"), root)
+    assert "`singular_warn`" in problem
 
 
 @pytest.mark.parametrize("slug", ["acme/.", "acme/..", ".."])
-def test_a_repo_slug_ending_in_a_dot_segment_names_no_checkout(tmp_path, capsys, slug):
+def test_a_repo_slug_ending_in_a_dot_segment_names_no_checkout(tmp_path, slug):
     root = queue_with(tmp_path, '[vendor_evidence]\nrepo_roots = ["repos"]\n')
     write(root, "dbt_project.yml", "name: p\n")
     write(root, "tests/singular_warn.sql", "{{ config(severity='warn') }}")
     (root / "repos").mkdir()
-    assert closing_problems(error_test_brief("singular_warn", repo=slug), root) == []
-    assert "singular_warn" in capsys.readouterr().err
+    [problem] = closing_problems(error_test_brief("singular_warn", repo=slug), root)
+    assert "COULD NOT DETERMINE" in problem and "not under any" in problem
 
 
 @pytest.mark.parametrize(
