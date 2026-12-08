@@ -470,6 +470,37 @@ marks it `reopened` so triage leaves it alone.
 
 The engine (scripts, skills, board) is identical for everyone; only the config differs.
 
+## Routing briefs into project queues
+
+A queue can route its briefs into other queues, declared in its own `tasks.toml`. A queue with no
+`[[route]]` tables routes nothing and warns nothing.
+
+```toml
+[routing]
+shared_terms = ["hook", "scheduler"]   # a brief strong on these and on no route stays in this queue
+judge = "my-judge --model small"       # optional command that decides the ambiguous briefs
+
+[[route]]
+project = "checkout"                   # the name a brief is scored against and routed by
+queue = "~/code/shop/.tasks"           # the queue that takes the briefs; relative paths are from this queue
+names = ["Checkout rewrite"]           # further names that score like the project
+terms = ["cart-api", "PAY-1042"]       # absent: the target queue's own [routing] terms
+mode = "direct"                        # "direct" writes into the queue and pushes; "host" lands it
+status = "active"                      # "parked" takes nothing
+hold = ""                              # a reason: takes nothing, and the plan shows why
+milestone = ""                         # tag each copy with this milestone
+land = ""                              # host mode: command that lands the copies
+gate = ""                              # host mode: command that must pass before landing
+refresh = ""                           # host mode: command that regenerates derived files
+```
+
+`queue` must be an initialised queue (it has a `tasks.toml`) other than this one. A malformed `[[route]]`
+or `[routing]` warns and is skipped; the rest still apply. A title or tag hit on a route's words counts
+three and a body hit one; a brief moves when exactly one route scores and it scores at least three there.
+`python3 scripts/route.py plan` shows what would move, and `route.py tick` copies each brief, runs the
+judge, lands the copies and replaces the source with a pointer once its copy has landed. The scoring and
+tick order are in [docs/design.md](docs/design.md), "Project routing".
+
 ## Quality
 
 Every change is gated in CI, blocking:

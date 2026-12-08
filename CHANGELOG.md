@@ -24,6 +24,10 @@
   superseded and duplicate closes claim no completion and skip the check. `[vendor_evidence] data_patterns` and
   `computed_patterns` name a queue's own vendor datasets, and `check_deps` flags a vendor-data brief with no
   `Real tenant:` criterion or one that names a CI job.
+- **`route.py` and the `[routing]` and `[[route]]` tables route a queue's briefs into project queues.** The
+  `route_*` modules score each brief against a route's project, names and terms, copy it into the project
+  queue, optionally ask a configured `judge` about the ambiguous ones, and settle the source once the copy
+  has landed. See README, "Routing briefs into project queues".
 - **A git pre-commit hook runs the done backstop on a hand `git commit`.** `githooks/pre-commit` execs
   `scripts/pre_commit.py`, which applies `done_guard`'s own rules to the briefs staged as added or renamed into
   done/ or parked/ and refuses the commit with the backstop's message. `git_sync` points a queue repo's
