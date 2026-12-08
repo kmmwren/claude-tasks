@@ -22,7 +22,7 @@ from route_config import Mode, Route
 from route_state import RouteRow
 from triage_brief import InboxBrief
 
-STEP_TIMEOUT_S = 600
+STEP_TIMEOUT_S = 600  # ten minutes: a gate command may run a project's test suite before it lands
 
 
 def relative_to(root: pathlib.Path, paths: Sequence[pathlib.Path]) -> list[str]:

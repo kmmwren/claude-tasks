@@ -34,7 +34,7 @@ from triage_close import CloseRules
 
 UNSURE = "unsure"
 BATCH = 15
-TIMEOUT_S = 600
+TIMEOUT_S = 600  # ten minutes: a judge command may run an LLM session over a batch
 EXCERPT_CHARS = 1500
 ALERT_STATE = "alerts.json"
 
