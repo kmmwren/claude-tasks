@@ -28,7 +28,7 @@ import shlex
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from _paths import warn
+from _paths import is_queue, warn
 from config import load_config, load_config_or_defaults
 
 PREFIX = "route"
@@ -108,6 +108,8 @@ class Route:
         path = path if path.is_absolute() else root / path
         if path.resolve() == root.resolve():
             raise ValueError("queue is the queue being routed from")
+        if not is_queue(path):
+            raise ValueError("queue is not a queue")
         terms = _words(row, "terms")
         return cls(
             project,

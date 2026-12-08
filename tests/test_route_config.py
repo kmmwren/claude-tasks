@@ -213,3 +213,10 @@ def test_parked_and_held_routes_take_no_briefs(tmp_path):
     assert table.find("asleep").refusal() == "asleep takes no briefs: it is parked"
     assert table.find("frozen").refusal() == "frozen takes no briefs: migration in flight"
     assert table.find("nobody") is None
+
+
+def test_a_route_to_a_directory_that_is_not_a_queue_is_skipped(tmp_path, capsys):
+    (tmp_path / "plain").mkdir()
+
+    assert table_of(tmp_path, route_block("x", tmp_path / "plain")).routes == ()
+    assert "queue is not a queue" in capsys.readouterr().err
