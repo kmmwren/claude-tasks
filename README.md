@@ -442,7 +442,22 @@ timezone = "UTC"
 [triage]                    # optional; what the scheduled inbox triage may move out of the queue
 stale_days = 21             # a needs-info inbox brief idle longer than this raises an alert
 max_moves = 200             # most briefs one run closes; 0 turns closing off
+
+[vendor_evidence]           # optional; what makes a brief "vendor data", and where its repo is checked out
+data_patterns = ["acme_feed_", "vendor records"]  # regexes: a brief matching one needs real-data counts to close
+computed_patterns = ["computed from"]             # regexes: a criterion matching one is a computed figure
+repo_roots = ["~/src"]     # directories searched for a brief's `requires-repo` checkout (an error test is checked there)
 ```
+
+A brief that matches `data_patterns` closes only with a ticked `Real tenant:` criterion whose list reads
+`vendor linked/total` (for example `acme 812004/828137, globex 40/40`); every item must parse and every vendor
+needs a linked count above zero. A criterion that says the figure came from CI is not real-data evidence. An
+`error test <name>` criterion is checked against the `requires-repo` checkout (found under `repo_roots`), or the
+checkout that holds the queue when the brief has no `requires-repo`: the test must not be severity warn, read from
+its singular test file, yml entry or `dbt_project.yml`, and a named error test that cannot be found there is
+refused too, as is one whose `requires-repo` no `repo_roots` entry holds. A criterion saying a test is
+`severity error` counts as naming an error test. A found repo with no dbt project is not checked, with a
+warning naming the tests. A wrong-typed `[vendor_evidence]` value warns and the generic patterns apply.
 
 Triage moves briefs, never deletes them. A brief whose own evidence says it is finished (every referenced
 PR merged or closed and named as the deliverable, or every success criterion ticked) goes to `done/` with

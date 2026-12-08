@@ -22,7 +22,7 @@ from _concurrency import atomic_write, require_lock
 from class_log import BriefClass, Verdict
 from config import load_config
 from deps import fm
-from done_guard import UntickedCriteriaError
+from done_guard import UntickedCriteriaError, VendorEvidenceError
 from exit_basis import CLOSED_EVIDENCE, CLOSED_REASON
 from readiness import EXECUTION_LOG
 from supersession import UncarriedCriteriaError
@@ -368,11 +368,15 @@ class Applied:
         return [*touched_ids(self.landed), *stranded]
 
 
-def _refusal(move: Move, err: UntickedCriteriaError | UncarriedCriteriaError) -> str:
+def _refusal(
+    move: Move, err: UntickedCriteriaError | UncarriedCriteriaError | VendorEvidenceError
+) -> str:
     """Why a close was refused over its criteria, for the alert; the full list goes to stderr."""
     _skip(move, err)
     if isinstance(err, UncarriedCriteriaError):
         return f"open criteria that {move.survivor} does not carry"
+    if isinstance(err, VendorEvidenceError):
+        return "no real-tenant vendor evidence, or an error test that only warns or cannot be found"
     return "success criteria still unticked"
 
 
@@ -399,7 +403,7 @@ def _settle(move: Move, root: pathlib.Path, today: str, states: PrStates) -> Att
         if move.merges and not merged:
             return Attempt(move)
         _to_done(move, root, today, states)
-    except (UntickedCriteriaError, UncarriedCriteriaError) as err:
+    except (UntickedCriteriaError, UncarriedCriteriaError, VendorEvidenceError) as err:
         return Attempt(move, merged=merged, refusal=_refusal(move, err))
     except ValueError:
         return Attempt(move, merged=merged)

@@ -26,6 +26,10 @@ Finds, in one pass:
   facts-orphan       a facts/<id>.toml with no brief of that id
   facts-brief-mismatch  a facts file whose `brief` field is not its file stem
   facts-unreadable   a facts file that is not valid TOML
+  vendor-data-no-real-tenant  a ready, in-progress or blocked brief whose criteria depend on vendor data (the generic
+                     phrases such as "vendor records", plus the queue's `[vendor_evidence] data_patterns`) with no
+                     `Real tenant:` criterion
+  real-tenant-via-ci  a `Real tenant:` criterion that names CircleCI or a CI job; measure it with a query on real data
   unshipped          a brief in a queue inside another repo that has sat untracked or modified there for
                      over 6 hours: nothing landed it on the host's default branch (scripts/host_land.py <queue>)
 
@@ -59,6 +63,15 @@ from facts import declared_brief, facts_files
 from host_land import HostQueue, LandError
 from milestones import MilestonesError, milestone_titles
 from prose_dependency import decisions_dir, prose_problems
+from vendor_evidence import (
+    MISSING_REAL_TENANT,
+    VIA_CI,
+    VendorDataPatterns,
+    VendorEvidenceConfig,
+    depends_on_vendor_data,
+    has_real_tenant_criterion,
+    real_tenant_via_ci,
+)
 
 UNSHIPPED_AFTER = 6 * 3600.0  # seconds a brief may wait in a host checkout before it is a finding
 
@@ -109,6 +122,7 @@ def check(
     queue = load_queue(root)
     known = {b.id for b in queue}
     done = done_ids(root, roots)
+    vendor_data = VendorEvidenceConfig.of_queue(root).patterns
     problems: list[Problem] = []
     graph = {b.id: dependency_edges(b, known) & known for b in queue}
     for cycle in find_cycles(graph):
@@ -117,6 +131,7 @@ def check(
     for b in queue:
         problems += _brief_problems(b, known, done, roots)
         problems += [Problem(f.kind, b.id, f.detail) for f in prose_problems(b, known, directory)]
+        problems += _vendor_evidence_problems(b, vendor_data)
     problems += _filing_problems(root, queue, against)
     problems += _milestone_problems(root, queue)
     problems += _unshipped_problems(root)
@@ -231,6 +246,25 @@ def _brief_problems(
             for n in b.probe_gaps
         ]
     return out
+
+
+def _vendor_evidence_problems(b: Brief, vendor_data: VendorDataPatterns) -> list[Problem]:
+    """A vendor-data brief still to be done needs a `Real tenant:` criterion, and that criterion is no CI job."""
+    open_work = b.status in ("ready", "in-progress", "blocked")
+    unevidenced = (
+        open_work
+        and depends_on_vendor_data(b.body, vendor_data)
+        and not has_real_tenant_criterion(b.body)
+    )
+    findings = (
+        ("vendor-data-no-real-tenant", unevidenced, MISSING_REAL_TENANT),
+        (
+            "real-tenant-via-ci",
+            b.status != "done" and real_tenant_via_ci(b.body),
+            VIA_CI,
+        ),
+    )
+    return [Problem(kind, b.id, detail) for kind, found, detail in findings if found]
 
 
 def _milestone_problems(root: pathlib.Path, queue: list[Brief]) -> list[Problem]:

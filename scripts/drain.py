@@ -51,6 +51,7 @@ from _paths import TASK_DIRS, resolve_root, warn
 from deps import fm, parse_list
 from drain_evidence import DONE, Briefs, DrainError
 from drain_merges import merged_in_commit, run_git
+from exit_basis import NOT_COMPLETED
 from triage_runs import RunTotals, totals
 
 MAX_OLDEST_DAYS = 14  # assumed limit, awaiting a ruling: how old the oldest inbox brief may be
@@ -60,7 +61,6 @@ INBOX, READY = "inbox", "ready"
 OPEN_FOLDERS = tuple(f for f in TASK_DIRS if f != DONE)
 IN_FLIGHT = ("in-progress", "blocked")  # a bounce back to ready from here is not a new arrival
 FINISHABLE = (READY, *IN_FLIGHT)  # a move from here into done is throughput, if it was finished
-NOT_THROUGHPUT = ("wont-do", "superseded", "duplicate")  # closed without the work being done
 NEW, DELETED = "new", "deleted"  # a filing has no source folder, a delete no destination
 _COMMIT = "\x01"  # prefixes the commit-time line of `git log --format`
 QUESTION_ID = re.compile(r"q-[0-9a-f]{12}")  # questions_store names one q-<uuid4 hex[:12]>
@@ -283,8 +283,8 @@ def _day(
         ready_in=sum(m.target == READY and m.source not in IN_FLIGHT for m in moves),
         done_in=dict(collections.Counter(m.source for m in into_done)),
         done_basis=dict(collections.Counter(basis[m.brief] for m in into_done)),
-        ready_done=sum(basis[m.brief] not in NOT_THROUGHPUT for m in finished),
-        ready_closed_other=sum(basis[m.brief] in NOT_THROUGHPUT for m in finished),
+        ready_done=sum(basis[m.brief] not in NOT_COMPLETED for m in finished),
+        ready_closed_other=sum(basis[m.brief] in NOT_COMPLETED for m in finished),
         done_without_reference=_ids(
             m
             for m in closed

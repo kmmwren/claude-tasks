@@ -14,6 +14,8 @@ CLOSED_EVIDENCE = "closed_evidence"
 SUPERSEDED_BY = "superseded_by"
 PARKED_REASON = "parked_reason"
 REVISIT = "revisit"
+# Closes that make no claim the work was done, so no evidence of the work is owed.
+NOT_COMPLETED = ("wont-do", "superseded", "duplicate")
 # `criteria` says the ticked list is the evidence, so it is no basis for a brief that has no list.
 CRITERIA_BASIS = "criteria"
 # Each tuple is dropped when the brief leaves the folder that wrote it, so a reopened brief carries no stale reason.
@@ -55,3 +57,8 @@ def is_closed_question(fields: Mapping[str, str]) -> bool:
         and fields.get("outcome") in CLOSED_OUTCOMES
         and bool(fields.get("answered_at"))
     )
+
+
+def claims_no_completion(fields: Mapping[str, str]) -> bool:
+    """Whether a close makes no claim the work was done (a closed question, won't do, superseded, duplicate), so it owes no evidence of it."""
+    return is_closed_question(fields) or fields.get(CLOSED_REASON) in NOT_COMPLETED
