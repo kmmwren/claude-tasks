@@ -17,6 +17,7 @@ from route_landing import Landing
 from route_state import POINTERS, Refused, RouteNotCommitted, RouteRow
 
 from tests.route_helpers import (
+    SEARCH,
     desk_routing_to,
     desk_with,
     make_queue,
@@ -355,3 +356,51 @@ def test_the_ledger_is_one_json_object_per_line(tmp_path):
     rows = [json.loads(line) for line in desk.ledger.log.read_text().splitlines()]
 
     assert [r["id"] for r in rows] == ["b1"] and rows[0]["event"] == "copied"
+
+
+def test_apply_each_reports_a_project_whose_queue_cannot_be_written_and_goes_on(
+    tmp_path, monkeypatch, capsys
+):
+    desk, _ = desk_with(tmp_path, CART, SEARCH, targets=["cart", "search"])
+    write_brief(desk.root, "b1")
+    write_brief(desk.root, "b2")
+    copy = route_apply.copy_each
+
+    def flaky(desk, route, chosen):
+        if route.project == "cart":
+            raise PermissionError("read-only queue")
+        return copy(desk, route, chosen)
+
+    monkeypatch.setattr(route_apply, "copy_each", flaky)
+
+    failed = apply_each(desk, {"cart": ["b1"], "search": ["b2"]})
+
+    assert failed == {"b1": "cart: PermissionError: read-only queue"}
+    assert [r.id for r in desk.ledger.rows()] == ["b2"]
+    assert "route: could not apply b1" in capsys.readouterr().err
+
+
+def test_land_goes_on_to_the_next_project_when_one_cannot_be_published(
+    tmp_path, monkeypatch, capsys
+):
+    desk, _ = desk_with(tmp_path, CART, SEARCH, targets=["cart", "search"])
+    write_brief(desk.root, "b1")
+    write_brief(desk.root, "b2", body="indexer")
+    apply(desk, "cart", ["b1"], commit=False)
+    apply(desk, "search", ["b2"], commit=False)
+    materialise = route_apply.materialise
+
+    def flaky(route, rows, root):
+        if route.project == "cart":
+            raise PermissionError("read-only queue")
+        return materialise(route, rows, root)
+
+    monkeypatch.setattr(route_apply, "materialise", flaky)
+    monkeypatch.setattr(
+        route_apply, "delivery_for", lambda route: type("D", (), {"publish": lambda *a: True})()
+    )
+
+    assert land_routes(desk) == ["search"]
+    assert "route: cart could not be landed: PermissionError: read-only queue" in (
+        capsys.readouterr().err
+    )

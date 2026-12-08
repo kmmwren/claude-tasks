@@ -14,6 +14,7 @@ import sys
 from collections.abc import Mapping, Sequence
 
 import git_sync
+from _paths import warn
 from deps import fm
 from route_config import Route
 from route_deliver import Copy, delivery_for, materialise, relative_to
@@ -118,7 +119,7 @@ def apply_each(desk: Desk, moves: Mapping[str, Sequence[str]]) -> dict[str, str]
             apply(desk, project, ids)
         except ApplyConflict as err:
             failed |= {i: f"{project}: FileExistsError: {why}" for i, why in err.failed.items()}
-        except APPLY_ERRORS as err:
+        except (*APPLY_ERRORS, OSError) as err:
             failed |= {i: f"{project}: {type(err).__name__}: {err}" for i in ids}
     for brief_id, why in failed.items():
         print(f"route: could not apply {brief_id}: {why}", file=sys.stderr)
@@ -215,6 +216,15 @@ def settle_quietly(desk: Desk) -> list[RouteRow]:
         return []
 
 
+def _publish(desk: Desk, project: str, rows: Sequence[RouteRow]) -> bool:
+    """True when the project's copied briefs were made and published."""
+    route = desk.table.find(project)
+    paths = materialise(route, rows, desk.root) if route else []
+    if not route or not paths:
+        return False
+    return delivery_for(route).publish(paths, f"route: landing {len(paths)} brief(s)")
+
+
 def land_routes(desk: Desk) -> list[str]:
     """Publishes every project's copied-but-unlanded briefs, then settles whatever reached its upstream."""
     held = {r.id for r, _ in landed(desk)}
@@ -224,13 +234,10 @@ def land_routes(desk: Desk) -> list[str]:
             waiting.setdefault(row.project, []).append(row)
     published = []
     for project, rows in waiting.items():
-        route = desk.table.find(project)
-        paths = materialise(route, rows, desk.root) if route else []
-        if (
-            route
-            and paths
-            and delivery_for(route).publish(paths, f"route: landing {len(paths)} brief(s)")
-        ):
-            published.append(project)
+        try:
+            if _publish(desk, project, rows):
+                published.append(project)
+        except OSError as err:
+            warn(f"{project} could not be landed: {type(err).__name__}: {err}", "route")
     settle_quietly(desk)
     return published
