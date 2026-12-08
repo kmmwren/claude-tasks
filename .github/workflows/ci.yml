@@ -13,7 +13,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.14"
+          python-version: "3.15"
       - name: Install dev dependencies
         run: pip install pytest pytest-cov pytest-timeout pytest-xdist ruff==0.17.6 mypy pyyaml
       - name: ruff lint
@@ -31,7 +31,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.14"
+          python-version: "3.15"
       - name: Install dev dependencies
         run: pip install pytest pytest-timeout pytest-xdist pyyaml "mutmut==3.10.0"
       # mutmut runs only the tests that reach each mutated function, so the cost scales with
