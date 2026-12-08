@@ -142,12 +142,24 @@ def test_a_brief_is_judged_only_at_the_content_that_was_decided(tmp_path):
     write_brief(root, "b1", body="one")
     decisions = Decisions(root)
 
-    assert not decisions.judged(read(root))
+    assert decisions.unjudged([read(root)])
     decisions.record([(read(root), GENERIC)])
-    assert decisions.judged(read(root))
+    assert not decisions.unjudged([read(root)])
 
     write_brief(root, "b1", body="edited")
-    assert not decisions.judged(read(root))
+    assert decisions.unjudged([read(root)])
+
+
+def test_unjudged_keeps_the_undecided_briefs_in_order(tmp_path):
+    root = make_queue(tmp_path, "src")
+    for brief_id in ("b1", "b2", "b3"):
+        write_brief(root, brief_id, body=brief_id)
+    decisions = Decisions(root)
+    decisions.record([(read(root, "b2"), GENERIC)])
+
+    left = decisions.unjudged([read(root, "b1"), read(root, "b2"), read(root, "b3")])
+
+    assert [b.id for b in left] == ["b1", "b3"]
 
 
 def test_recording_keeps_earlier_decisions_and_replaces_a_briefs_own(tmp_path):
@@ -180,7 +192,7 @@ def test_an_unreadable_decisions_file_reads_as_none_decided(tmp_path):
     decisions.path.write_text("{not json")
 
     assert decisions.load() == {}
-    assert not decisions.judged(read(root))
+    assert decisions.unjudged([read(root)])
 
 
 def test_a_desk_gathers_the_queues_routing_state(tmp_path):
@@ -202,10 +214,10 @@ def test_a_decisions_file_of_the_wrong_shape_reads_as_none_decided(tmp_path, sto
     decisions.path.parent.mkdir()
     decisions.path.write_text(stored)
 
-    assert not decisions.judged(read(root, "b1"))
+    assert decisions.unjudged([read(root, "b1")])
     assert decisions.alerted() == set()
     decisions.record([(read(root, "b1"), GENERIC)])
-    assert decisions.judged(read(root, "b1"))
+    assert not decisions.unjudged([read(root, "b1")])
 
 
 @pytest.mark.parametrize("bad", ["not json", '{"id": "x"}', "[1]"])
@@ -213,7 +225,7 @@ def test_a_ledger_line_that_cannot_be_read_is_skipped_with_a_warning(tmp_path, c
     ledger = Ledger(make_queue(tmp_path, "src"))
     ledger.append([row("a")])
     with ledger.log.open("a") as fh:
-        fh.write(bad + "\n")
+        fh.write(bad + "\n\n")
     ledger.append([row("b")])
 
     assert [r.id for r in ledger.rows()] == ["a", "b"]

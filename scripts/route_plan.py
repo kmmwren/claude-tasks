@@ -65,14 +65,10 @@ def plan(desk: Desk, only: str = "") -> Plan:
     """The undecided briefs scored against every route that takes briefs; `only` keeps one project's."""
     takers = desk.table.takers
     shared = desk.table.routing.shared_terms
-    verdicts = [
-        verdict_of(c, takers, shared) for c in routable(desk) if not desk.decisions.judged(c)
-    ]
+    verdicts = [verdict_of(c, takers, shared) for c in desk.decisions.unjudged(routable(desk))]
     moves = [v for v in verdicts if v.move_to and (not only or v.move_to == only)]
     ambiguous = [
-        v
-        for v in verdicts
-        if v.ambiguous and (not only or any(s.slug == only and s.points for s in v.scores))
+        v for v in verdicts if v.ambiguous and (not only or any(s.slug == only for s in v.scored))
     ]
     loose = [v for v in verdicts if not v.move_to and not v.ambiguous]
     return Plan(

@@ -163,9 +163,10 @@ class Decisions:
             return {}
         return {i: d for i, d in stored.items() if isinstance(d, dict)}
 
-    def judged(self, brief: InboxBrief) -> bool:
-        """True when this exact content was already decided."""
-        return self.load().get(brief.id, {}).get("digest") == brief.digest
+    def unjudged(self, briefs: Iterable[InboxBrief]) -> list[InboxBrief]:
+        """The briefs whose current content has no decision yet, checked against one read of the file."""
+        stored = self.load()
+        return [b for b in briefs if stored.get(b.id, {}).get("digest") != b.digest]
 
     def record(self, decisions: Iterable[tuple[InboxBrief, str]]) -> None:
         fresh = {c.id: {"verdict": verdict, "digest": c.digest} for c, verdict in decisions}
