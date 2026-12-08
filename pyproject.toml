@@ -23,7 +23,8 @@ timeout = 120
 # Presentational strings (the board's embedded HTML) are covered by render assertions instead.
 source_paths = ["scripts/"]
 only_mutate = ["scripts/_paths.py", "scripts/config.py"]
-pytest_add_cli_args_test_selection = ["tests/"]
+# Tests read these repo-root dirs relative to scripts/ and tests/, so the mutants copy needs them.
+also_copy = ["skills/", "commands/", ".claude-plugin/", "launchd/", "githooks/"]
 
 [tool.ruff]
 line-length = 100

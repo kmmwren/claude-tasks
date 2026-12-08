@@ -462,7 +462,7 @@ Every change is gated in CI, blocking:
 - **ruff** — lint
 - **mypy --strict** — full static typing
 - **pytest** with a **100%-coverage gate** on our own code
-- **mutmut** — mutation testing on the resolution/config core (zero surviving mutants)
+- **mutmut** — mutation testing on the resolution/config core (every mutant killed)
 
 Line coverage proves code ran; mutation score proves the tests actually assert behaviour.
 
