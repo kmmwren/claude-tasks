@@ -63,3 +63,31 @@ def test_run_as_a_script_exits_with_the_hook_verdict(tmp_path, monkeypatch):
         runpy.run_path(pre_commit.__file__, run_name="__main__")
 
     assert exited.value.code == 1
+
+
+def test_main_lets_a_brief_that_is_not_utf8_through(tmp_path, monkeypatch, capsys):
+    repo = make_repo(tmp_path)
+    (repo / "inbox" / "binary.md").write_bytes(b"---\nid: binary\n---\n\xff\xfe not text\n")
+    git(repo, "add", "-A")
+    monkeypatch.chdir(repo)
+
+    assert pre_commit.main() == 0
+
+    assert capsys.readouterr().err == ""
+
+
+def test_a_guard_that_fails_to_check_leaves_the_other_guards_refusing(
+    tmp_path, monkeypatch, capsys
+):
+    staged_into_done(tmp_path, monkeypatch, OPEN)
+
+    def broken(top: pathlib.Path) -> list[str]:
+        raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+
+    guards = (pre_commit.GUARDS[0], pre_commit.Guard("brief-growth", broken))
+
+    assert pre_commit.main(guards) == 1
+
+    err = capsys.readouterr().err
+    assert "brief-growth could not check the staged briefs" in err
+    assert "pre-commit refused: done/filed.md: not done" in err

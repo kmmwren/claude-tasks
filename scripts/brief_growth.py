@@ -12,7 +12,7 @@ from dataclasses import dataclass
 
 from _paths import TASK_DIRS
 
-# A resuming session reads its briefs whole; past this a few of them fill the context before any work starts.
+# assumed: a resuming session reads its briefs whole; past this a few of them fill the context before any work starts.
 MAX_BRIEF_BYTES = 16 * 1024
 HANDOFF_HEADING = re.compile(r"^## Handoff\b", re.MULTILINE)
 COMPACT = "git keeps the history, so cite the sha instead of pasting it"
@@ -92,7 +92,12 @@ class BriefGrowth:
         self.rules = rules
 
     def _git(self, *args: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(["git", "-C", str(self.root), *args], capture_output=True, text=True)
+        return subprocess.run(
+            ["git", "-C", str(self.root), *args],
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+        )
 
     def _staged(self) -> list[Staged]:
         out = self._git(

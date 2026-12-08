@@ -7,6 +7,7 @@ import shutil
 import git_sync
 import hooks_path
 import pytest
+from brief_growth import MAX_BRIEF_BYTES
 
 from tests.test_done_guard import OPEN, TICKED, brief, question, seed, with_frontmatter
 from tests.test_git_sync import committed_files, git, make_repo
@@ -183,20 +184,21 @@ def stubbed_hook(tmp_path: pathlib.Path, repo: pathlib.Path) -> pathlib.Path:
     return marker
 
 
-def test_a_commit_that_stages_nothing_into_done_or_parked_never_starts_python(tmp_path):
+def test_a_commit_that_stages_no_queue_folder_file_never_starts_python(tmp_path):
     repo = make_repo(tmp_path)
     marker = stubbed_hook(tmp_path, repo)
-    (repo / "inbox" / "mine.md").write_text("new")
+    (repo / "notes.md").write_text("new")
     git(repo, "add", "-A")
 
-    assert git(repo, "commit", "-qm", "inbox only").returncode == 0
+    assert git(repo, "commit", "-qm", "outside the queue").returncode == 0
     assert not marker.exists()
 
 
-@pytest.mark.parametrize("folder", ["done", "parked"])
-def test_a_commit_that_stages_a_brief_into_done_or_parked_always_runs_python(tmp_path, folder):
+@pytest.mark.parametrize("folder", ["inbox", "ready", "in-progress", "blocked", "done", "parked"])
+def test_a_commit_that_stages_a_brief_into_any_queue_folder_always_runs_python(tmp_path, folder):
     repo = make_repo(tmp_path)
     marker = stubbed_hook(tmp_path, repo)
+    (repo / folder).mkdir(exist_ok=True)
     (repo / folder / "x.md").write_text("new")
     git(repo, "add", "-A")
 
@@ -215,3 +217,17 @@ def test_a_git_sync_commit_cannot_file_an_unticked_brief_into_done(tmp_path):
 
     assert "done/sneaky.md" not in committed_files(repo)
     assert git(repo, "config", "core.hooksPath").stdout.strip() == str(hooks_path.HOOKS_DIR)
+
+
+def test_a_hand_commit_of_an_inbox_brief_over_the_size_cap_is_refused(tmp_path):
+    repo = hooked_repo(tmp_path)
+    (repo / "inbox").mkdir(exist_ok=True)
+    bloated = brief("bloated", OPEN, "inbox") + "x" * MAX_BRIEF_BYTES
+    (repo / "inbox" / "bloated.md").write_text(bloated)
+    git(repo, "add", "-A")
+
+    result = git(repo, "commit", "-qm", "hand: bloated")
+
+    assert result.returncode != 0
+    assert "inbox/bloated.md" in result.stderr
+    assert "brief cap" in result.stderr
