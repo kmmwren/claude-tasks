@@ -299,3 +299,8 @@ def test_a_three_item_handoff_prints_one_command_that_starts_all_three(rows: pat
     commands = [line for line in prompt.splitlines() if "/claude-tasks:action-task" in line]
     assert commands == ["/claude-tasks:action-task a b c"]
     assert "dispatches one agent per brief in a single message" in " ".join(prompt.split())
+
+
+def test_no_handoffs_means_no_fan_out_command(rows: pathlib.Path) -> None:
+    prompt = resume_prompt.render(SID, None, resume_prompt.open_items(SID, rows), [])
+    assert "/claude-tasks:action-task" not in prompt
