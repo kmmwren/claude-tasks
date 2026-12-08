@@ -14,10 +14,16 @@ from dataclasses import dataclass
 from enum import Enum
 from functools import cached_property
 
+from _paths import warn
+from config import load_config_or_defaults
 from criteria import criteria_lines
 from deps import fm
 
-VENDOR_DATA = re.compile(r"\bds_(?:<vendor>|[a-z0-9]+)_|\bvendors?\b|\bconnector datasets?\b", re.I)
+CONFIG_SECTION = "vendor_evidence"
+GENERIC_VENDOR_DATA = (
+    r"\b(?:per-)?vendors?\s+(?:data|rows?|records?|detections?|devices?|datasets?|counts?)\b",
+    r"\b(?:from|in|on|across|joined to)\s+(?:the\s+|each\s+|every\s+|a\s+)?connector datasets?\b",
+)
 REAL_TENANT_LINE = re.compile(r"^\s*- \[([ xX])\](.*Real tenant:.*)$", re.I)
 COUNT_PAIR = re.compile(r"([A-Za-z][\w.-]*)\s+(\d[\d,]*)\s*/\s*(\d[\d,]*)")
 # A CI job cannot reach the research tenant, so a count it reports is a fixture's.
@@ -84,9 +90,54 @@ def real_tenant_criteria(text: str) -> list[RealTenantCriterion]:
     return [c for c in parsed if c]
 
 
-def depends_on_vendor_data(text: str) -> bool:
-    """Whether a Success criteria line names a `ds_<vendor>_` dataset, vendors or connector datasets."""
-    return any(VENDOR_DATA.search(line) for line in criteria_lines(text))
+def _compiled(patterns: Iterable[str]) -> tuple[re.Pattern[str], ...]:
+    out = []
+    for pattern in patterns:
+        try:
+            out.append(re.compile(pattern, re.I))
+        except re.error as e:
+            warn(f"[{CONFIG_SECTION}] pattern {pattern!r} is not a regex ({e}); ignoring it", "vendor_evidence")
+    return tuple(out)
+
+
+@dataclass(frozen=True)
+class VendorDataPatterns:
+    """What marks a criterion as resting on vendor data. A queue names its own vendor datasets in tasks.toml
+    `[vendor_evidence]`: `data_patterns` add to the generic phrases, and text a `computed_patterns` entry
+    matches (a dataset the queue derives itself) is struck from the line first."""
+
+    data: tuple[re.Pattern[str], ...]
+    computed: tuple[re.Pattern[str], ...] = ()
+
+    @classmethod
+    def generic(cls) -> "VendorDataPatterns":
+        return cls(_compiled(GENERIC_VENDOR_DATA))
+
+    @classmethod
+    def of_queue(cls, root: pathlib.Path | None) -> "VendorDataPatterns":
+        if root is None:
+            return cls.generic()
+        section = load_config_or_defaults(root, "vendor_evidence").get(CONFIG_SECTION, {})
+        data = (*GENERIC_VENDOR_DATA, *section.get("data_patterns", ()))
+        return cls(_compiled(data), _compiled(section.get("computed_patterns", ())))
+
+    @classmethod
+    def of_brief(cls, brief_path: pathlib.Path | None) -> "VendorDataPatterns":
+        """A brief sits in `<queue>/<status>/`, so its queue's config is two levels up."""
+        return cls.of_queue(brief_path.parent.parent if brief_path else None)
+
+    def names_vendor_data(self, line: str) -> bool:
+        for computed in self.computed:
+            line = computed.sub(" ", line)
+        return any(p.search(line) for p in self.data)
+
+
+GENERIC = VendorDataPatterns.generic()
+
+
+def depends_on_vendor_data(text: str, patterns: VendorDataPatterns = GENERIC) -> bool:
+    """Whether a Success criteria line names vendor data, by the generic phrases or the queue's own patterns."""
+    return any(patterns.names_vendor_data(line) for line in criteria_lines(text))
 
 
 def has_real_tenant_criterion(text: str) -> bool:
@@ -97,9 +148,9 @@ def real_tenant_via_ci(text: str) -> bool:
     return any(c.via_ci for c in real_tenant_criteria(text))
 
 
-def real_tenant_problems(text: str) -> list[str]:
+def real_tenant_problems(text: str, patterns: VendorDataPatterns = GENERIC) -> list[str]:
     """Why the brief's vendor-data criteria lack real-tenant evidence; empty when none depend on vendor data."""
-    if not depends_on_vendor_data(text):
+    if not depends_on_vendor_data(text, patterns):
         return []
     found = real_tenant_criteria(text)
     return [p for c in found for p in c.problems] if found else [MISSING_REAL_TENANT]
@@ -317,5 +368,6 @@ def error_test_problems(text: str) -> list[str]:
 
 def closing_problems(text: str, brief_path: pathlib.Path | None = None) -> list[str]:
     """Everything that stops the brief closing as done: missing or zero real-tenant counts, a warning called an error test."""
-    problems = [*real_tenant_problems(text), *error_test_problems(text)]
+    patterns = VendorDataPatterns.of_brief(brief_path)
+    problems = [*real_tenant_problems(text, patterns), *error_test_problems(text)]
     return [f"{brief_path.stem}: {p}" for p in problems] if brief_path else problems

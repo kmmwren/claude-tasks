@@ -6,6 +6,7 @@ import pathlib
 import pytest
 import vendor_evidence as ve
 from vendor_evidence import (
+    VendorDataPatterns,
     DbtRepo,
     RealTenantCriterion,
     Severity,
@@ -82,20 +83,75 @@ def projected(tmp_path):
 @pytest.mark.parametrize(
     "criterion",
     [
-        "- [ ] every ds_<vendor>_vuln_detection maps",
-        "- [ ] seeds in ds_demo_device resolve",
-        "- [ ] a second vendor needs only a declaration",
-        "- [ ] each of the Vendors is declared",
+        "- [ ] vendor rows land in the warehouse",
+        "- [x] per-vendor counts are non-zero",
+        "- [ ] each vendor's detections link to a device",
         "- [ ] built from the connector datasets",
-        "- [ ] built from a connector dataset",
+        "- [ ] joined to a connector dataset",
     ],
 )
 def test_vendor_data_criteria_are_detected(criterion):
     assert depends_on_vendor_data(brief(criterion))
 
 
-def test_a_brief_not_resting_on_vendor_data_is_not_detected():
-    assert not depends_on_vendor_data(brief("- [ ] tests green", "- [ ] the dataset ds is fine"))
+@pytest.mark.parametrize(
+    "criterion",
+    [
+        "- [ ] tests green",
+        "- [ ] the dataset ds is fine",
+        "- [ ] give the vendor a display name",
+        "- [ ] a vendor rename keeps its history",
+        "- [ ] per-vendor parsing code is shared",
+        "- [ ] the team owns connector datasets",
+        "- [ ] every ds_acme_device maps",
+    ],
+)
+def test_a_brief_not_resting_on_vendor_data_is_not_detected(criterion):
+    assert not depends_on_vendor_data(brief(criterion))
+
+
+def queue_with(tmp_path, config: str) -> pathlib.Path:
+    (tmp_path / "tasks.toml").write_text(config)
+    (tmp_path / "ready").mkdir()
+    return tmp_path
+
+
+ACME = """[vendor_evidence]
+data_patterns = ['\bds_[a-z0-9]+_']
+computed_patterns = ['\bds_acme_\w*']
+"""
+
+
+def test_a_queue_names_its_own_vendor_datasets(tmp_path):
+    patterns = VendorDataPatterns.of_queue(queue_with(tmp_path, ACME))
+    assert depends_on_vendor_data(brief("- [ ] every ds_qualys_detection maps"), patterns)
+
+
+def test_a_dataset_the_queue_computes_is_not_vendor_data(tmp_path):
+    patterns = VendorDataPatterns.of_queue(queue_with(tmp_path, ACME))
+    assert not depends_on_vendor_data(brief("- [ ] ds_acme_device resolves"), patterns)
+
+
+def test_a_computed_dataset_beside_a_vendor_one_still_counts(tmp_path):
+    patterns = VendorDataPatterns.of_queue(queue_with(tmp_path, ACME))
+    assert depends_on_vendor_data(brief("- [ ] ds_acme_device joins ds_tenable_asset"), patterns)
+
+
+def test_a_queue_without_the_section_uses_the_generic_phrases(tmp_path):
+    patterns = VendorDataPatterns.of_queue(queue_with(tmp_path, 'name = "q"\n'))
+    assert patterns == VendorDataPatterns.generic()
+
+
+def test_a_bad_pattern_warns_and_is_skipped(tmp_path, capsys):
+    patterns = VendorDataPatterns.of_queue(queue_with(tmp_path, "[vendor_evidence]\ndata_patterns = ['(']\n"))
+    assert patterns == VendorDataPatterns.generic()
+    assert "is not a regex" in capsys.readouterr().err
+
+
+def test_closing_reads_the_patterns_of_the_queue_the_brief_is_in(tmp_path):
+    root = queue_with(tmp_path, ACME)
+    [problem] = closing_problems(brief("- [x] every ds_qualys_detection maps"), root / "ready" / "hop.md")
+    assert problem.startswith("hop: its criteria depend on vendor data")
 
 
 def test_the_template_comment_and_prose_are_not_criteria():

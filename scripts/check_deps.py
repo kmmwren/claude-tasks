@@ -62,7 +62,7 @@ from facts import declared_brief, facts_files
 from host_land import HostQueue, LandError
 from milestones import MilestonesError, milestone_titles
 from prose_dependency import decisions_dir, prose_problems
-from vendor_evidence import depends_on_vendor_data, has_real_tenant_criterion, real_tenant_via_ci
+from vendor_evidence import VendorDataPatterns, depends_on_vendor_data, has_real_tenant_criterion, real_tenant_via_ci
 
 UNSHIPPED_AFTER = 6 * 3600.0  # seconds a brief may wait in a host checkout before it is a finding
 
@@ -113,6 +113,7 @@ def check(
     queue = load_queue(root)
     known = {b.id for b in queue}
     done = done_ids(root, roots)
+    vendor_data = VendorDataPatterns.of_queue(root)
     problems: list[Problem] = []
     graph = {b.id: dependency_edges(b, known) & known for b in queue}
     for cycle in find_cycles(graph):
@@ -121,7 +122,7 @@ def check(
     for b in queue:
         problems += _brief_problems(b, known, done, roots)
         problems += [Problem(f.kind, b.id, f.detail) for f in prose_problems(b, known, directory)]
-        problems += _vendor_evidence_problems(b)
+        problems += _vendor_evidence_problems(b, vendor_data)
     problems += _filing_problems(root, queue, against)
     problems += _milestone_problems(root, queue)
     problems += _unshipped_problems(root)
@@ -238,11 +239,11 @@ def _brief_problems(
     return out
 
 
-def _vendor_evidence_problems(b: Brief) -> list[Problem]:
+def _vendor_evidence_problems(b: Brief, vendor_data: VendorDataPatterns) -> list[Problem]:
     """A vendor-data brief still to be done needs a `Real tenant:` criterion, and that criterion is no CI job."""
     out = []
     open_work = b.status in ("ready", "in-progress", "blocked")
-    if open_work and depends_on_vendor_data(b.body) and not has_real_tenant_criterion(b.body):
+    if open_work and depends_on_vendor_data(b.body, vendor_data) and not has_real_tenant_criterion(b.body):
         out.append(
             Problem(
                 "vendor-data-no-real-tenant",

@@ -377,7 +377,7 @@ def test_probe_keys_repeat_by_design_and_indented_lines_are_not_keys(tmp_path):
 
 # --- vendor evidence lint -------------------------------------------------------------------
 
-VENDOR_BODY = "## Goal\n\ng\n\n## Success criteria\n\n- [ ] ds_<vendor>_device maps every record\n"
+VENDOR_BODY = "## Goal\n\ng\n\n## Success criteria\n\n- [ ] vendor records each map to a device\n"
 REAL_LINE = (
     "- [ ] Real tenant: per-vendor linked/total on research tenant r07 via Snowflake: qualys 1/2\n"
 )
