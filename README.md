@@ -452,8 +452,10 @@ repo_roots = ["~/src"]     # directories searched for a brief's `requires-repo` 
 A brief that matches `data_patterns` closes only with a ticked `Real tenant:` criterion whose list reads
 `vendor linked/total` (for example `acme 812004/828137, globex 40/40`); every item must parse and every vendor
 needs a linked count above zero. A criterion that says the figure came from CI is not real-data evidence. An
-`error test <name>` criterion is checked against the `requires-repo` checkout (found under `repo_roots`): the
-test must not be severity warn, read from its singular test file, yml entry or `dbt_project.yml`. A wrong-typed
+`error test <name>` criterion is checked against the `requires-repo` checkout (found under `repo_roots`), or the
+checkout that holds the queue when the brief has no `requires-repo`: the test must not be severity warn, read from
+its singular test file, yml entry or `dbt_project.yml`, and a named error test that cannot be found there is
+refused too. A repo with no dbt project is skipped with a warning naming the unchecked tests. A wrong-typed
 `[vendor_evidence]` value warns and the generic patterns apply.
 
 Triage moves briefs, never deletes them. A brief whose own evidence says it is finished (every referenced
