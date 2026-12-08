@@ -32,7 +32,7 @@ OPEN_STATUSES = ("in_progress", "pending")
 GATE_BRIEF_ID = re.compile(r"[a-z0-9][a-z0-9-]*[a-z0-9]")
 ACTION_TASK = "/claude-tasks:action-task"
 
-HANDED_OFF_SCOPE = "handed-off briefs through the one command below, each other open item"
+HANDED_OFF_SCOPE = "handed-off briefs through the commands below, each other open item"
 ALL_OPEN_SCOPE = "each open item"
 INSTRUCTIONS = (
     "Each item's queue brief holds its exact state and next step. Read the brief and re-check "
@@ -49,9 +49,9 @@ INSTRUCTIONS = (
 )
 
 HANDOFF_INSTRUCTIONS = (
-    "These items were closed into queue briefs at the handoff. Start them all with the one "
-    "command below, in your first message: it claims every brief and dispatches one agent per "
-    "brief in a single message. The list under it is for reference only:"
+    "These items were closed into queue briefs at the handoff. Start them all with the "
+    "commands below, in your first message: a command naming several briefs claims each and "
+    "dispatches one agent per brief in a single message. The list under them is for reference only:"
 )
 
 

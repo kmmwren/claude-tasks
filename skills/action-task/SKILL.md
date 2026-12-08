@@ -18,8 +18,8 @@ All commands below resolve the queue via `$CLAUDE_TASKS_DIR` → nearest `.tasks
 
 `/claude-tasks:action-task a b c`, the form a resume prompt prints, starts every named brief at once:
 
-1. Resolve and gate each id as in steps 1 to 3. One that needs input or is blocked is reported,
-   not started; the rest go ahead.
+1. Resolve and gate each id as in steps 1 to 3. One that needs input or is blocked is not started:
+   the reply names it as `[hold: <id> <reason>]`, which the resume Stop gate accepts; the rest go ahead.
 2. Claim each with step 4's `transition.py move <id> in-progress --assignee ...`, one call per id.
 3. In ONE message, dispatch one background Agent per claimed brief. Each prompt names its brief
    id and path and says to work the success criteria in its own worktree, leaving the change

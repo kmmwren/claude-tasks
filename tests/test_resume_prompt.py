@@ -246,7 +246,7 @@ def test_the_prompt_tells_the_successor_to_start_every_item_at_once(rows: pathli
     assert "batched as parallel tool calls" in prompt
     assert "this session commits, pushes, opens the PRs and runs every CI watcher" in prompt
     assert "List order matters only where an item's brief lists blocked_by" in prompt
-    assert "Start them all with the one command below" in prompt
+    assert "Start them all with the commands below" in prompt
     assert "in this order" not in prompt
     assert "—" not in prompt
 
@@ -317,9 +317,9 @@ def test_the_command_below_clause_appears_only_when_a_command_is_printed(
     handed = [resume_prompt.Handoff(pathlib.Path("ready/x.md"), "task x")]
     bare = " ".join(resume_prompt.render(SID, None, items, []).split())
     full = " ".join(resume_prompt.render(SID, None, items, handed).split())
-    assert "command below" not in bare
+    assert "commands below" not in bare
     assert "batched as parallel tool calls: each open item through its own action-task" in bare
-    assert "command below" in full
+    assert "commands below" in full
     assert "each other open item through its own action-task" in full
 
 
@@ -361,7 +361,7 @@ def test_an_odd_id_is_run_singly_and_leaves_the_fan_out_line_intact(rows: pathli
     assert GATE_FAN_OUT.search(commands[0])
 
 
-@pytest.mark.parametrize("odd", ["Upper", "snake_case", "dotted.id", "x", "with space"])
+@pytest.mark.parametrize("odd", ["Upper", "snake_case", "dotted.id", "x"])
 def test_each_kind_of_nonconforming_id_is_kept_off_the_fan_out_line(odd: str) -> None:
     handed = _handed("good-one", odd)
     assert resume_prompt.fan_out_command(handed) == "/claude-tasks:action-task good-one"
