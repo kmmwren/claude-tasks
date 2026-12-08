@@ -21,7 +21,7 @@ from deps import fm
 
 CONFIG_SECTION = "vendor_evidence"
 GENERIC_VENDOR_DATA = (
-    r"\b(?:per-)?vendors?\s+(?:data|rows?|records?|detections?|devices?|datasets?|counts?)\b",
+    r"\b(?:per-)?vendor(?:s|'s)?\s+(?:data|rows?|records?|detections?|devices?|datasets?|counts?)\b",
     r"\b(?:from|in|on|across|joined to)\s+(?:the\s+|each\s+|every\s+|a\s+)?connector datasets?\b",
 )
 REAL_TENANT_LINE = re.compile(r"^\s*- \[([ xX])\](.*Real tenant:.*)$", re.I)
@@ -42,7 +42,9 @@ class VendorCount:
 
     @property
     def problem(self) -> str | None:
-        if self.linked == 0 and self.total > 0:
+        if self.total == 0:
+            return f"{self.vendor} has no records on the real tenant, so its count proves nothing"
+        if self.linked == 0:
             return f"{self.vendor} linked 0 of {self.total} on the real tenant"
         if self.linked > self.total:
             return f"{self.vendor} linked {self.linked} exceeds its total {self.total}"

@@ -550,7 +550,7 @@ def test_move_brief_refuses_a_question_the_store_left_open(queue):
 
 # --- vendor evidence: a vendor-data brief closes on real-tenant counts ------------------------
 
-VENDOR = "- [x] ds_<vendor>_device maps every record"
+VENDOR = "- [x] vendor records each map to a device"
 REAL_ZERO = "- [x] Real tenant: per-vendor linked/total on research tenant r07 via Snowflake: qualys 0/828137"
 REAL_LINKED = "- [x] Real tenant: per-vendor linked/total on research tenant r07 via Snowflake: qualys 812004/828137"
 

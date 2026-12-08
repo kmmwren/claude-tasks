@@ -6,11 +6,11 @@ import pathlib
 import pytest
 import vendor_evidence as ve
 from vendor_evidence import (
-    VendorDataPatterns,
     DbtRepo,
     RealTenantCriterion,
     Severity,
     VendorCount,
+    VendorDataPatterns,
     brief_repos,
     closing_problems,
     depends_on_vendor_data,
@@ -116,7 +116,7 @@ def queue_with(tmp_path, config: str) -> pathlib.Path:
     return tmp_path
 
 
-ACME = """[vendor_evidence]
+ACME = r"""[vendor_evidence]
 data_patterns = ['\bds_[a-z0-9]+_']
 computed_patterns = ['\bds_acme_\w*']
 """
@@ -165,7 +165,7 @@ def test_the_template_comment_and_prose_are_not_criteria():
 
 # --- real-tenant counts ------------------------------------------------------------------
 
-VENDOR_CRITERION = "- [x] ds_<vendor>_device maps every record"
+VENDOR_CRITERION = "- [x] vendor records each map to a device"
 
 
 def test_a_vendor_brief_with_no_real_tenant_criterion_is_refused():
@@ -187,8 +187,10 @@ def test_a_vendor_with_zero_linked_of_a_positive_total_is_refused():
     assert real_tenant_problems(text) == ["qualys linked 0 of 828137 on the real tenant"]
 
 
-def test_a_vendor_with_no_records_at_all_is_not_a_zero_link():
-    assert real_tenant_problems(brief(VENDOR_CRITERION, REAL + "qualys 0/0")) == []
+def test_a_vendor_with_no_records_at_all_proves_nothing():
+    assert real_tenant_problems(brief(VENDOR_CRITERION, REAL + "qualys 0/0")) == [
+        "qualys has no records on the real tenant, so its count proves nothing"
+    ]
 
 
 def test_linked_above_total_is_refused():
@@ -382,7 +384,7 @@ def test_a_test_in_two_worktrees_warns_if_either_warns(dbt, tmp_path):
 
 
 def test_real_tenant_and_error_test_problems_are_reported_together(dbt):
-    text = error_test_brief(dbt, "singular_warn", "- [x] ds_<vendor>_device maps")
+    text = error_test_brief(dbt, "singular_warn", "- [x] vendor records each map to a device")
     assert len(closing_problems(text)) == 2
 
 

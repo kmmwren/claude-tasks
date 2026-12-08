@@ -403,6 +403,15 @@ def test_a_vendor_data_brief_with_a_real_tenant_criterion_is_clean(tmp_path):
     assert _vendor_kinds(root) == []
 
 
+def test_the_lint_reads_the_queue_s_own_vendor_dataset_patterns(tmp_path):
+    body = "## Goal\n\ng\n\n## Success criteria\n\n- [ ] every ds_qualys_detection maps\n"
+    root = make_queue(tmp_path, {"v": {"body": body}})
+    assert _vendor_kinds(root) == []
+    with (root / "tasks.toml").open("a") as fh:
+        fh.write("\n[vendor_evidence]\ndata_patterns = ['\\bds_[a-z0-9]+_']\n")
+    assert _vendor_kinds(root) == [("vendor-data-no-real-tenant", "v")]
+
+
 def test_a_done_or_non_vendor_brief_is_not_flagged_for_a_missing_criterion(tmp_path):
     other = "## Goal\n\ng\n\n## Success criteria\n\n- [ ] tests green\n"
     root = make_queue(
