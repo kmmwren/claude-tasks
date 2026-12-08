@@ -57,9 +57,7 @@ class Plan:
             "title": v.brief.title,
             "project": project,
             "queue_mode": route.mode.value if route else "",
-            "scores": {
-                s.slug: {"points": s.points, "terms": list(s.terms)} for s in v.scores if s.points
-            },
+            "scores": {s.slug: {"points": s.points, "terms": list(s.terms)} for s in v.scored},
         }
 
 

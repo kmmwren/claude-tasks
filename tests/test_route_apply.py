@@ -6,7 +6,6 @@ from route_apply import (
     ApplyConflict,
     apply,
     apply_each,
-    close_finished,
     commit_source,
     land_routes,
     pointer_text,
@@ -259,9 +258,8 @@ def test_a_brief_finished_in_its_source_closes_its_route_without_a_pointer(tmp_p
     apply(desk, "cart", ["b1"])
     brief.rename(desk.root / "done" / "b1.md")
 
-    closed = close_finished(desk)
+    assert settle(desk) == []
 
-    assert [r.id for r in closed] == ["b1"]
     assert events(desk) == [("b1", "copied"), ("b1", "closed")]
     assert desk.ledger.pending() == [] and not (desk.root / POINTERS).exists()
 
@@ -274,7 +272,7 @@ def test_a_closing_the_source_will_not_commit_is_rolled_back(tmp_path, monkeypat
     monkeypatch.setattr(route_apply, "commit_source", lambda *a, **k: False)
 
     with pytest.raises(RouteNotCommitted, match="did not commit the closing"):
-        close_finished(desk)
+        settle(desk)
 
     assert events(desk) == [("b1", "copied")]
 

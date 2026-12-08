@@ -29,6 +29,7 @@ from route_recall import recall
 from route_state import GENERIC, Desk, Refused, RouteNotCommitted
 from transition import find_brief
 from triage_brief import InboxBrief
+from triage_route import RouterPlan, routes_by_project
 
 Handler = Callable[[Desk, argparse.Namespace], int]
 FAILURES = (*APPLY_ERRORS, RouteNotCommitted)
@@ -43,10 +44,7 @@ def print_json(found: Mapping[str, Any]) -> None:
 
 
 def moves_by_project(current: Plan) -> dict[str, list[str]]:
-    found: dict[str, list[str]] = {}
-    for v in current.moves:
-        found.setdefault(v.move_to, []).append(v.brief.id)
-    return found
+    return routes_by_project(RouterPlan.of(current).decide_all(v.brief for v in current.moves))
 
 
 def run_judge(desk: Desk, current: Plan) -> dict[str, Any]:

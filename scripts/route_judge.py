@@ -36,7 +36,7 @@ UNSURE = "unsure"
 BATCH = 15
 TIMEOUT_S = 600  # ten minutes: a judge command may run an LLM session over a batch
 EXCERPT_CHARS = 1500
-ALERT_STATE = "alerts.json"
+ROUTE_ALERT_STATE = "alerts.json"
 
 
 def chunks(items: Sequence[Verdict], size: int = BATCH) -> Iterator[Sequence[Verdict]]:
@@ -45,7 +45,7 @@ def chunks(items: Sequence[Verdict], size: int = BATCH) -> Iterator[Sequence[Ver
 
 
 def candidates_of(verdict: Verdict) -> list[str]:
-    return [s.slug for s in verdict.scores if s.points]
+    return [s.slug for s in verdict.scored]
 
 
 def brief_json(verdict: Verdict, desk: Desk) -> dict[str, object]:
@@ -108,7 +108,7 @@ class Reply:
 
 
 @dataclasses.dataclass(frozen=True)
-class Sorted:
+class JudgedBatch:
     """A batch's briefs by what the judge said: where each goes, which stay, which need a human."""
 
     moves: Mapping[str, tuple[str, ...]]
@@ -117,7 +117,7 @@ class Sorted:
     unanswered: tuple[Verdict, ...]
 
     @classmethod
-    def of(cls, batch: Sequence[Verdict], reply: Reply) -> "Sorted":
+    def of(cls, batch: Sequence[Verdict], reply: Reply) -> "JudgedBatch":
         moves: dict[str, list[str]] = {}
         generic: list[Verdict] = []
         alerted: list[tuple[Verdict, Alert]] = []
@@ -159,7 +159,7 @@ def failed_alert(verdict: Verdict, reply: Reply) -> Alert:
 
 
 @dataclasses.dataclass(frozen=True)
-class Outcome:
+class JudgeOutcome:
     """What one judge run did, for the tick report."""
 
     applied: tuple[str, ...] = ()
@@ -169,8 +169,8 @@ class Outcome:
     apply_failed: Mapping[str, str] = dataclasses.field(default_factory=dict)
     error: str = ""
 
-    def plus(self, other: "Outcome") -> "Outcome":
-        return Outcome(
+    def plus(self, other: "JudgeOutcome") -> "JudgeOutcome":
+        return JudgeOutcome(
             self.applied + other.applied,
             self.generic + other.generic,
             self.alerted + other.alerted,
@@ -190,17 +190,17 @@ class Outcome:
         return {**found, "error": self.error} if self.error else found
 
 
-def judge_batch(desk: Desk, batch: Sequence[Verdict]) -> tuple[Outcome, list[Alert]]:
+def judge_batch(desk: Desk, batch: Sequence[Verdict]) -> tuple[JudgeOutcome, list[Alert]]:
     """Asks once, records what was decided and copies what was placed; the alerts it wants raised come back."""
     reply = Reply.ask(desk.table.routing.judge, [brief_json(v, desk) for v in batch], desk.root)
-    sorted_ = Sorted.of(batch, reply)
+    sorted_ = JudgedBatch.of(batch, reply)
     desk.decisions.record(
         [(v.brief, GENERIC) for v in sorted_.generic]
         + [(v.brief, ALERTED) for v, _ in sorted_.alerted]
     )
     failed = apply_each(desk, sorted_.moves)
     placed = tuple(i for ids in sorted_.moves.values() for i in ids if i not in failed)
-    outcome = Outcome(
+    outcome = JudgeOutcome(
         applied=placed,
         generic=tuple(v.brief.id for v in sorted_.generic),
         alerted=tuple(a.brief_id for _, a in sorted_.alerted),
@@ -216,7 +216,7 @@ def raise_alerts(
     desk: Desk, alerts: Sequence[Alert], notifier: Notifier, today: datetime.date
 ) -> None:
     """One message for the run; a brief alerted within `stale_days` is held back, so a standing failure is not repeated."""
-    ledger = AlertLedger(desk.ledger.dir, ALERT_STATE)
+    ledger = AlertLedger(desk.ledger.dir, ROUTE_ALERT_STATE)
     if not alerts and not ledger.raised:
         return
     quiet = CloseRules.load(desk.root).stale_days
@@ -232,11 +232,11 @@ def judge(
     plan: Plan,
     notifier: Notifier | None = None,
     today: datetime.date | None = None,
-) -> Outcome:
+) -> JudgeOutcome:
     """Judge the plan's ambiguous briefs; a no-op without a configured judge or without ambiguous briefs."""
     if not desk.table.routing.judge or not plan.ambiguous:
-        return Outcome()
-    outcome = Outcome()
+        return JudgeOutcome()
+    outcome = JudgeOutcome()
     alerts: list[Alert] = []
     for batch in chunks(plan.ambiguous):
         done, wanted = judge_batch(desk, batch)

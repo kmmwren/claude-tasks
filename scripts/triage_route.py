@@ -65,9 +65,7 @@ class RouterPlan:
     @classmethod
     def of(cls, found: Plan) -> "RouterPlan":
         moves = {v.brief.id: v.move_to for v in found.moves}
-        ambiguous = {
-            v.brief.id: tuple(s.slug for s in v.scores if s.points) for v in found.ambiguous
-        }
+        ambiguous = {v.brief.id: tuple(s.slug for s in v.scored) for v in found.ambiguous}
         return cls(moves, ambiguous)
 
     def decide(self, brief: InboxBrief) -> Decision | None:

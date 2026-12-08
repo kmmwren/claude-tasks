@@ -175,3 +175,11 @@ def test_a_hash_in_the_title_does_not_hide_a_term_after_it(tmp_path):
     brief = inbox_brief(tmp_path, title="Review checkout PR #cart-api")
 
     assert weigh(brief, "p", ["cart-api"]).points == TITLE_WEIGHT
+
+
+def test_a_verdict_lists_only_the_routes_that_scored(tmp_path):
+    brief = inbox_brief(tmp_path, title="Fix the cart-api", body="y")
+
+    verdict = verdict_of(brief, [route("cart", "cart-api"), route("search", "indexer")], [])
+
+    assert [s.slug for s in verdict.scored] == ["cart"]

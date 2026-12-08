@@ -36,6 +36,11 @@ class Verdict:
         return [s for s in self.scores if s.points >= STRONG]
 
     @property
+    def scored(self) -> list[Score]:
+        """The routes this brief scored on at all."""
+        return [s for s in self.scores if s.points]
+
+    @property
     def about_shared(self) -> bool:
         """Strong on the shared terms and on no route: a passing mention of a project is not ownership."""
         return self.shared.points >= STRONG and not self.strong
@@ -43,14 +48,14 @@ class Verdict:
     @property
     def move_to(self) -> str:
         """The one route a brief belongs to without judgement: strong there, silent elsewhere, not also shared."""
-        hits = [s for s in self.scores if s.points]
+        hits = self.scored
         return (
             hits[0].slug if len(hits) == 1 and self.strong and self.shared.points < STRONG else ""
         )
 
     @property
     def ambiguous(self) -> bool:
-        return not self.move_to and not self.about_shared and any(s.points for s in self.scores)
+        return not self.move_to and not self.about_shared and bool(self.scored)
 
 
 def _hit(term: str, text: str) -> bool:

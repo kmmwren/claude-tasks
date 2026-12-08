@@ -2,7 +2,16 @@ import datetime
 
 import pytest
 import route_judge
-from route_judge import BATCH, EXCERPT_CHARS, Outcome, Reply, Sorted, brief_json, chunks, judge
+from route_judge import (
+    BATCH,
+    EXCERPT_CHARS,
+    JudgedBatch,
+    JudgeOutcome,
+    Reply,
+    brief_json,
+    chunks,
+    judge,
+)
 from route_plan import plan
 from route_state import ALERTED, GENERIC
 from triage_alerts import AlertReason
@@ -248,14 +257,14 @@ def test_a_queue_with_no_judge_is_left_alone(tmp_path):
 
     outcome = judge(desk, plan(desk), notifier, DAY)
 
-    assert outcome == Outcome() and notifier.messages == []
+    assert outcome == JudgeOutcome() and notifier.messages == []
     assert desk.decisions.load() == {}
 
 
 def test_a_plan_with_nothing_ambiguous_never_calls_the_judge(judging):
     write_brief(judging.desk.root, "clear", title="Fix the cart-api")
 
-    assert judging.run(FakeNotifier()) == Outcome()
+    assert judging.run(FakeNotifier()) == JudgeOutcome()
 
     assert judging.calls() == []
 
@@ -275,7 +284,7 @@ def test_answers_are_trimmed_and_read_without_regard_to_case(judging):
     judging.weak("b1", "b2", "b3", "b4")
     reply = Reply({"b1": " cart ", "b2": "GENERIC", "b3": "Unsure", "b4": "  "})
 
-    sorted_ = Sorted.of(plan(judging.desk).ambiguous, reply)
+    sorted_ = JudgedBatch.of(plan(judging.desk).ambiguous, reply)
 
     assert sorted_.moves == {"cart": ("b1",)}
     assert [v.brief.id for v in sorted_.generic] == ["b2"]
@@ -291,8 +300,8 @@ def test_a_reply_parses_an_object_of_strings_and_rejects_the_rest():
 
 
 def test_outcomes_add_up_and_serialise(judging):
-    one = Outcome(applied=("a",), apply_failed={"x": "why"})
-    two = Outcome(generic=("b",), deferred=("c",), error="boom")
+    one = JudgeOutcome(applied=("a",), apply_failed={"x": "why"})
+    two = JudgeOutcome(generic=("b",), deferred=("c",), error="boom")
 
     total = one.plus(two)
 

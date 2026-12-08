@@ -22,6 +22,11 @@ from route_config import Mode, Route
 from route_state import RouteRow
 from triage_brief import InboxBrief
 
+
+def today() -> str:
+    return datetime.date.today().isoformat()
+
+
 STEP_TIMEOUT_S = 600  # ten minutes: a gate command may run a project's test suite before it lands
 
 
@@ -95,14 +100,14 @@ class Copy:
 
 
 @dataclasses.dataclass(frozen=True)
-class Run:
+class StepResult:
     """One command a route runs in its queue."""
 
     ok: bool
     tail: str
 
     @classmethod
-    def of(cls, argv: Sequence[str], cwd: pathlib.Path) -> "Run":
+    def of(cls, argv: Sequence[str], cwd: pathlib.Path) -> "StepResult":
         try:
             done = subprocess.run(
                 argv, cwd=cwd, capture_output=True, text=True, timeout=STEP_TIMEOUT_S
@@ -152,7 +157,7 @@ class Host(Delivery):
         return host_land.land_host_queue(route.queue, message)
 
     def _passes(self, name: str, argv: Sequence[str]) -> bool:
-        run = Run.of(argv, self.route.queue)
+        run = StepResult.of(argv, self.route.queue)
         if not run.ok:
             print(f"route: {self.route.project} {name} failed: {run.tail}", file=sys.stderr)
         return run.ok
@@ -168,13 +173,13 @@ def materialise(route: Route, rows: Sequence[RouteRow], root: pathlib.Path) -> l
     The copy goes where the row recorded it, since that is the path landing is judged by; a row whose
     source and copy are both gone is skipped.
     """
-    today = datetime.date.today().isoformat()
+    stamp = today()
     found = []
     for row in rows:
         target = pathlib.Path(row.to)
         source = InboxBrief.read(row.current(root))
         if not target.exists() and source is not None:
-            Copy(source, route, today, target).write()
+            Copy(source, route, stamp, target).write()
         if target.exists():
             found.append(target)
     return found

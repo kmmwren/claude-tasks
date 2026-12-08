@@ -10,9 +10,9 @@ import dataclasses
 import pathlib
 import re
 
-from route_apply import commit_source, today
+from route_apply import commit_source
 from route_config import Route
-from route_deliver import delivery_for
+from route_deliver import delivery_for, today
 from route_landing import Landing
 from route_plan import PLANNED
 from route_state import GENERIC, Desk, Refused, RouteNotCommitted, RouteRow

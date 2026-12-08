@@ -10,7 +10,7 @@ from collections.abc import Sequence
 
 import init_queue
 import route_judge
-from route_judge import Outcome, judge
+from route_judge import JudgeOutcome, judge
 from route_plan import plan
 from route_state import Desk
 from triage_alerts import AlertLedger
@@ -185,8 +185,8 @@ class Judging:
         for brief_id in ids:
             write_brief(self.desk.root, brief_id, body="touches the cart-api once")
 
-    def run(self, notifier: FakeNotifier, today: datetime.date = DAY) -> Outcome:
+    def run(self, notifier: FakeNotifier, today: datetime.date = DAY) -> JudgeOutcome:
         return judge(self.desk, plan(self.desk), notifier, today)
 
     def raised(self) -> dict[str, datetime.date]:
-        return AlertLedger(self.desk.ledger.dir, route_judge.ALERT_STATE).raised
+        return AlertLedger(self.desk.ledger.dir, route_judge.ROUTE_ALERT_STATE).raised

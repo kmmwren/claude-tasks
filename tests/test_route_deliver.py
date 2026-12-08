@@ -9,7 +9,7 @@ from route_deliver import (
     Copy,
     Direct,
     Host,
-    Run,
+    StepResult,
     delivery_for,
     log_line,
     materialise,
@@ -120,8 +120,8 @@ def test_a_copy_made_on_an_earlier_day_still_stands_but_an_edited_one_does_not(t
 
 
 def test_a_step_reports_its_output_tail_and_whether_it_passed(tmp_path):
-    passed = Run.of(python_step("print('fine')"), tmp_path)
-    failed = Run.of(
+    passed = StepResult.of(python_step("print('fine')"), tmp_path)
+    failed = StepResult.of(
         python_step("import sys; print('broke', file=sys.stderr); sys.exit(3)"), tmp_path
     )
 
@@ -130,7 +130,7 @@ def test_a_step_reports_its_output_tail_and_whether_it_passed(tmp_path):
 
 
 def test_a_step_that_cannot_start_fails_with_the_reason(tmp_path):
-    run = Run.of(("/no/such/command",), tmp_path)
+    run = StepResult.of(("/no/such/command",), tmp_path)
 
     assert not run.ok and run.tail.startswith("FileNotFoundError")
 
@@ -138,7 +138,7 @@ def test_a_step_that_cannot_start_fails_with_the_reason(tmp_path):
 def test_a_step_that_times_out_fails(tmp_path, monkeypatch):
     monkeypatch.setattr("route_deliver.STEP_TIMEOUT_S", 0.2)
 
-    run = Run.of(python_step("import time; time.sleep(5)"), tmp_path)
+    run = StepResult.of(python_step("import time; time.sleep(5)"), tmp_path)
 
     assert not run.ok and run.tail.startswith("TimeoutExpired")
 

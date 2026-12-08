@@ -8,7 +8,6 @@ that is in no git repository has nothing to commit, so its changes stay on disk.
 """
 
 import dataclasses
-import datetime
 import pathlib
 import sys
 from collections.abc import Mapping, Sequence
@@ -17,7 +16,7 @@ import git_sync
 from _paths import warn
 from deps import fm
 from route_config import Route
-from route_deliver import Copy, delivery_for, materialise, relative_to
+from route_deliver import Copy, delivery_for, materialise, relative_to, today
 from route_landing import Landing
 from route_plan import routable
 from route_state import (
@@ -47,10 +46,6 @@ def commit_source(message: str, paths: Sequence[pathlib.Path], root: pathlib.Pat
     if not git_sync.owns_repo(root) and git_sync.host_repo_name(root) is None:
         return True
     return git_sync.sync_commit_and_push(message, root, paths=relative_to(root, paths))
-
-
-def today() -> str:
-    return datetime.date.today().isoformat()
 
 
 @dataclasses.dataclass
@@ -148,11 +143,6 @@ def landed(desk: Desk) -> list[tuple[RouteRow, Landing]]:
         if landing and landing.holds(pathlib.Path(row.to)):
             found.append((row, landing))
     return found
-
-
-def close_finished(desk: Desk, commit: bool = True) -> list[RouteRow]:
-    with desk.ledger.locked():
-        return _close_finished(desk, commit)
 
 
 def _close_finished(desk: Desk, commit: bool) -> list[RouteRow]:
