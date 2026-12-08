@@ -236,6 +236,20 @@ def test_open_items_print_before_handoffs(rows: pathlib.Path) -> None:
     assert prompt.index("- #10 [in_progress]") < prompt.index("/claude-tasks:action-task x")
 
 
+def test_the_prompt_tells_the_successor_to_start_every_item_at_once(rows: pathlib.Path) -> None:
+    handed = [resume_prompt.Handoff(pathlib.Path("ready/x.md"), "task x")]
+    prompt = " ".join(
+        resume_prompt.render(SID, None, resume_prompt.open_items(SID, rows), handed).split()
+    )
+    assert "start every item in your first message" in prompt
+    assert "batched as parallel tool calls" in prompt
+    assert "this session commits, pushes, opens the PRs and runs every CI watcher" in prompt
+    assert "List order matters only where an item's brief lists blocked_by" in prompt
+    assert "Start all of them at once" in prompt
+    assert "in this order" not in prompt
+    assert "—" not in prompt
+
+
 def _turn(role: str, block: dict[str, object]) -> str:
     return json.dumps({"type": role, "message": {"role": role, "content": [block]}})
 

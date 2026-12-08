@@ -31,15 +31,20 @@ INSTRUCTIONS = (
     "Each item's queue brief holds its exact state and next step. Read the brief and re-check "
     "live state (gh pr view, git log, worktree status) before acting: anything may have moved "
     "since the handoff. Recreate each item on your own task ledger with metadata.brief set to "
-    "its path, then work them in this order. When an item ships, move its brief to done/. "
+    "its path, then start every item in your first message: one action-task per item, batched "
+    "as parallel tool calls. A subagent per item may build in that item's worktree and leave "
+    "the changes uncommitted; this session commits, pushes, opens the PRs and runs every CI "
+    "watcher in the background together. List order matters only where an item's brief lists "
+    "blocked_by. When an item ships, move its brief to done/. "
     "A background agent or task listed under an item was running at the handoff and has since "
     "finished or died: read its output file first and re-run it only when that output is missing. "
     "When you hand off, run /claude-tasks:handoff, which prints the next copy of this prompt."
 )
 
 HANDOFF_INSTRUCTIONS = (
-    "These items were closed into queue briefs at the handoff. Start each with its command, "
-    "which moves the brief to in-progress and works it to done:"
+    "These items were closed into queue briefs at the handoff. Start all of them at once, "
+    "each with its command, as parallel tool calls in your first message. Each command moves "
+    "the brief to in-progress and works it to done:"
 )
 
 
