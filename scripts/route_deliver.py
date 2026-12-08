@@ -63,6 +63,24 @@ def tagged(text: str, milestone: str) -> str:
     return "---\n" + "\n".join([*kept, f"milestone: {milestone}"]) + text[found.end(1) :]
 
 
+LOGGED = re.compile(r"\n\n\d{4}-\d{2}-\d{2}: routed from [^\n]* into project [^\n]*\.\n\Z")
+
+
+def unlogged(text: str) -> str:
+    """The brief without the `routed from ...` line the copy gained."""
+    return LOGGED.sub("\n", text)
+
+
+def untagged(text: str, milestone: str) -> str:
+    """The brief without the `milestone:` line the copy gained; a block that held only it goes too."""
+    found = re.match(r"^---\n(.*?)\n---\n", text, re.DOTALL)
+    lines = found.group(1).splitlines() if found else []
+    if not found or not milestone or not lines or lines[-1] != f"milestone: {milestone}":
+        return text
+    rest = text[found.end() :]
+    return "---\n" + "\n".join(lines[:-1]) + "\n---\n" + rest if lines[:-1] else rest
+
+
 @dataclasses.dataclass(frozen=True)
 class Copy:
     """The copy of one brief at one path of a route's queue."""
@@ -106,8 +124,17 @@ class Copy:
             )
         if self.target.read_text().startswith(self.body):
             return False
+        if self.edited_since(row):
+            raise Refused(
+                f"{self.target} was edited in {row.project} since it was copied; {row.id} not updated"
+            )
         self.target.write_text(self.body + self._logged(self.today))
         return True
+
+    def edited_since(self, row: RouteRow) -> bool:
+        """True when the copy no longer reads as the source `row` recorded; a row with no digest never does."""
+        was = untagged(unlogged(self.target.read_text()), self.route.milestone)
+        return bool(row.digest) and InboxBrief(self.target, was).digest != row.digest
 
     def stands(self) -> bool:
         """True when the target is the copy an earlier run made of this brief, whatever day it made it."""

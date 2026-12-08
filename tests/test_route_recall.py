@@ -120,6 +120,19 @@ def test_recall_refuses_a_copy_that_has_not_landed_yet(tmp_path):
     assert (desk.root / "ready" / "b1.md").exists()
 
 
+def test_recall_refuses_a_copy_the_project_edited_locally_and_changes_nothing(tmp_path):
+    desk, target, _ = routed_desk(tmp_path)
+    copy = target / "ready" / "b1.md"
+    copy.write_text(copy.read_text() + "uncommitted local notes\n")
+
+    with pytest.raises(Refused, match="differs from what shop published"):
+        recall(desk, "b1")
+
+    assert "uncommitted local notes" in copy.read_text()
+    assert not (desk.root / "ready" / "b1.md").exists()
+    assert events(desk)[-1] == ("b1", "settled")
+
+
 def test_recall_refuses_a_brief_the_project_has_started(tmp_path):
     desk, target, _ = routed_desk(tmp_path)
     git(target, "mv", "ready/b1.md", "in-progress/b1.md")

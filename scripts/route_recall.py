@@ -8,32 +8,14 @@ cannot publish leaves the brief in both places, and running the same recall agai
 
 import dataclasses
 import pathlib
-import re
 
 from route_apply import commit_source
 from route_config import Route
-from route_deliver import delivery_for, today
+from route_deliver import delivery_for, today, unlogged, untagged
 from route_landing import Landing
 from route_plan import PLANNED
 from route_state import GENERIC, Desk, Refused, RouteNotCommitted, RouteRow
 from triage_brief import InboxBrief
-
-LOGGED = re.compile(r"\n\n\d{4}-\d{2}-\d{2}: routed from [^\n]* into project [^\n]*\.\n\Z")
-
-
-def unlogged(text: str) -> str:
-    """The brief without the `routed from ...` line the copy gained."""
-    return LOGGED.sub("\n", text)
-
-
-def untagged(text: str, milestone: str) -> str:
-    """The brief without the `milestone:` line the copy gained; a block that held only it goes too."""
-    found = re.match(r"^---\n(.*?)\n---\n", text, re.DOTALL)
-    lines = found.group(1).splitlines() if found else []
-    if not found or not milestone or not lines or lines[-1] != f"milestone: {milestone}":
-        return text
-    rest = text[found.end() :]
-    return "---\n" + "\n".join(lines[:-1]) + "\n---\n" + rest if lines[:-1] else rest
 
 
 @dataclasses.dataclass(frozen=True)
@@ -75,6 +57,8 @@ class Recall:
                 f"{self.row.id} is at {held} in {self.row.project}; "
                 f"only a brief still in {', '.join(PLANNED)} can be recalled{both}"
             )
+        if held:
+            self.keep_local_edits(held)
         if self.row.event == "settled":
             self.restore(held)
         elif self.row.event != "recalled":
@@ -84,6 +68,15 @@ class Recall:
         if held:
             self.withdraw(held)
         return self.row
+
+    def keep_local_edits(self, held: str) -> None:
+        """Refuses while the project's working copy differs from the published one, which withdrawing would delete."""
+        local = self.landing.top / held
+        if local.is_file() and local.read_text().strip() != (self.landing.read(held) or "").strip():
+            raise Refused(
+                f"{local} differs from what {self.row.project} published; "
+                f"commit or discard its changes first, {self.row.id} not recalled"
+            )
 
     def restore(self, held: str | None) -> None:
         """Puts the brief back where it came from, drops its pointer, and records the recall and a generic decision."""

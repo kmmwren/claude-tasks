@@ -407,6 +407,30 @@ def test_refresh_warns_and_skips_a_copy_that_is_not_the_one_the_row_made(tmp_pat
     assert "b1 not re-copied" in capsys.readouterr().err
 
 
+def test_refresh_leaves_a_copy_the_project_edited_alone_and_warns(tmp_path, capsys):
+    source, queue, row, _ = edited_row(tmp_path)
+    copy = queue / "ready" / "b1.md"
+    copy.write_text(copy.read_text().replace("first", "the project's rewrite"))
+
+    assert refresh(route_to(queue), [row], source) == []
+
+    assert "the project's rewrite" in copy.read_text() and "second" not in copy.read_text()
+    assert "b1 not re-copied" in capsys.readouterr().err
+
+
+def test_a_rewrite_refuses_a_copy_the_project_edited_since_it_was_made(tmp_path):
+    source, queue, row, path = edited_row(tmp_path)
+    copy = queue / "ready" / "b1.md"
+    copy.write_text(copy.read_text() + "the project's note\n")
+    edited = InboxBrief.read(path)
+    assert edited is not None
+
+    with pytest.raises(Refused, match="edited in shop since it was copied"):
+        Copy(edited, route_to(queue), TODAY, copy).rewrite(row)
+
+    assert "the project's note" in copy.read_text()
+
+
 def test_refresh_returns_the_row_of_a_copy_that_already_holds_the_edit(tmp_path, capsys):
     source, queue, row, path = edited_row(tmp_path)
     refresh(route_to(queue), [row], source)
