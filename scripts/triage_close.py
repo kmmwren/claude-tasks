@@ -376,7 +376,7 @@ def _refusal(
     if isinstance(err, UncarriedCriteriaError):
         return f"open criteria that {move.survivor} does not carry"
     if isinstance(err, VendorEvidenceError):
-        return "no real-tenant vendor evidence, or an error test that only warns"
+        return "no real-tenant vendor evidence, or an error test that only warns or cannot be found"
     return "success criteria still unticked"
 
 

@@ -675,5 +675,5 @@ def test_a_vendor_evidence_refusal_is_reported_in_refused_not_swallowed(
     applied = settle_moves([move], root, "2026-11-11")
     [attempt] = applied.attempts
     assert applied.refused == [attempt] and not attempt.landed
-    assert "vendor evidence" in (attempt.refusal or "")
+    assert "cannot be found" in (attempt.refusal or "")
     assert "acme linked 0 of 500" in capsys.readouterr().err
