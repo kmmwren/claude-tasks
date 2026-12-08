@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""pre_commit.py: the git pre-commit hook body; refuse a commit that files a brief into done/ or parked/ without its basis.
+"""pre_commit.py: the git pre-commit hook body; refuse a commit that files a brief into done/ or parked/ without its
+basis, or grows a brief past what a resuming session can read.
 
-It runs the rules `done_guard.DoneBackstop` already applies, over the staged adds and renames only. A
-hand `git commit` is the case git_sync never sees. Any failure of the check itself lets the commit through.
+It runs `done_guard.DoneBackstop` and `brief_growth.BriefGrowth` over the staged briefs. A hand `git commit` is the
+case git_sync never sees. Any failure of the check itself lets the commit through.
 """
 
 import pathlib
@@ -11,6 +12,7 @@ import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
+from brief_growth import BriefGrowth  # noqa: E402
 from done_guard import DoneBackstop  # noqa: E402
 
 
@@ -21,14 +23,20 @@ def _top() -> pathlib.Path:
     return pathlib.Path(out.stdout.strip())
 
 
+def _refusals(top: pathlib.Path) -> list[str]:
+    return [r.message for r in DoneBackstop(top).staged_refusals()] + BriefGrowth(
+        top
+    ).staged_refusals()
+
+
 def main() -> int:
     try:
-        refused = DoneBackstop(_top()).staged_refusals()
+        refused = _refusals(_top())
     except (OSError, subprocess.CalledProcessError) as err:
         print(f"pre-commit: done-guard could not check the staged briefs: {err}", file=sys.stderr)
         return 0
-    for item in refused:
-        print(f"pre-commit refused: {item.message}", file=sys.stderr)
+    for message in refused:
+        print(f"pre-commit refused: {message}", file=sys.stderr)
     return 1 if refused else 0
 
 

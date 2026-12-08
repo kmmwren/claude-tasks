@@ -62,8 +62,9 @@ class UncarriedCriteriaError(ValueError):
         super().__init__(
             f"{brief_id!r} has {len(lines)} unticked success criteria not carried by "
             f"{', '.join(successors)}; not moved to done:\n{listing}\n"
-            f"Append each of these to a successor brief's Success criteria (triage never loses "
-            f"work), then re-run the move."
+            f"Restate each as one short criterion in a successor brief's Success criteria, its gist "
+            f"and never the quoted message (git keeps the original), or tick it with evidence if it "
+            f"is already met; then re-run the move."
         )
 
 

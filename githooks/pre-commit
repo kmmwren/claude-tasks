@@ -1,7 +1,7 @@
 #!/bin/sh
 # Thin entry: the rules live in scripts/pre_commit.py, which starts only when a brief is staged
-# into done/ or parked/ (the folders of done_guard.RULES). A missing script or python3 never blocks a commit.
-[ -n "$(git diff --cached --name-only --diff-filter=AR -- done/ parked/ 2>/dev/null)" ] || exit 0
+# in any queue folder (_paths.TASK_DIRS). A missing script or python3 never blocks a commit.
+[ -n "$(git diff --cached --name-only --diff-filter=AMR -- inbox/ ready/ in-progress/ blocked/ done/ parked/ 2>/dev/null)" ] || exit 0
 entry="$(cd "$(dirname "$0")/.." && pwd)/scripts/pre_commit.py"
 [ -f "$entry" ] && command -v python3 >/dev/null 2>&1 || exit 0
 exec python3 "$entry" "$@"
