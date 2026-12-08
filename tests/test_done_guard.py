@@ -7,8 +7,8 @@ import pytest
 import transition
 from deps import parse_list
 from done_guard import (
-    DoneBackstop,
     RULES,
+    DoneBackstop,
     NoClosingBasisError,
     UntickedCriteriaError,
     VendorEvidenceError,
