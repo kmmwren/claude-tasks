@@ -304,3 +304,16 @@ def test_a_three_item_handoff_prints_one_command_that_starts_all_three(rows: pat
 def test_no_handoffs_means_no_fan_out_command(rows: pathlib.Path) -> None:
     prompt = resume_prompt.render(SID, None, resume_prompt.open_items(SID, rows), [])
     assert "/claude-tasks:action-task" not in prompt
+
+
+def test_the_command_below_clause_appears_only_when_a_command_is_printed(
+    rows: pathlib.Path,
+) -> None:
+    items = resume_prompt.open_items(SID, rows)
+    handed = [resume_prompt.Handoff(pathlib.Path("ready/x.md"), "task x")]
+    bare = " ".join(resume_prompt.render(SID, None, items, []).split())
+    full = " ".join(resume_prompt.render(SID, None, items, handed).split())
+    assert "command below" not in bare
+    assert "batched as parallel tool calls: each open item through its own action-task" in bare
+    assert "command below" in full
+    assert "each other open item through its own action-task" in full

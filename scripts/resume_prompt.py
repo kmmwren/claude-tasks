@@ -27,13 +27,16 @@ from transition import find_brief
 
 OPEN_STATUSES = ("in_progress", "pending")
 
-INSTRUCTIONS = (
+_BEFORE_START = (
     "Each item's queue brief holds its exact state and next step. Read the brief and re-check "
     "live state (gh pr view, git log, worktree status) before acting: anything may have moved "
     "since the handoff. Recreate each item on your own task ledger with metadata.brief set to "
     "its path, then start every item in your first message, batched as parallel tool calls: "
-    "handed-off briefs through the one command below, each other open item through its own "
-    "action-task. A subagent per item may build in that item's worktree and leave "
+)
+_HANDED_OFF = "handed-off briefs through the one command below, each other open item"
+_ALL_OPEN = "each open item"
+_AFTER_START = (
+    " through its own action-task. A subagent per item may build in that item's worktree and leave "
     "the changes uncommitted; this session commits, pushes, opens the PRs and runs every CI "
     "watcher in the background together. List order matters only where an item's brief lists "
     "blocked_by. When an item ships, move its brief to done/. "
@@ -213,6 +216,11 @@ class Handoff:
         return f"- {self.brief.stem}  ({self.subject}; brief {self.brief})"
 
 
+def instructions(has_handoffs: bool) -> str:
+    """The resume instructions, naming the fan-out command only when the prompt prints one."""
+    return _BEFORE_START + (_HANDED_OFF if has_handoffs else _ALL_OPEN) + _AFTER_START
+
+
 def fan_out_command(handed: list[Handoff]) -> str:
     """One command for every handed-off brief, so the successor cannot start them one at a time."""
     return "/claude-tasks:action-task " + " ".join(h.brief.stem for h in handed)
@@ -338,7 +346,7 @@ def render(
     open_lines = "\n".join(line for i in items for line in i.lines())
     sections = [s for s in (open_lines, _handoff_section(handed or [])) if s]
     body = "\n\n".join(sections) or "- (no open items: seed the next one from the mission)"
-    return f"{header(session_id, mission)}\n\n{INSTRUCTIONS}\n\n{body}\n"
+    return f"{header(session_id, mission)}\n\n{instructions(bool(handed))}\n\n{body}\n"
 
 
 def main(argv: list[str] | None = None) -> int:
