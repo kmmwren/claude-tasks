@@ -17,6 +17,8 @@ route_config.py: the routes a queue's tasks.toml declares, as typed objects.
   land = ""                           # host mode: a command that lands the copies
   gate = ""                           # host mode: a command that must pass before landing
   refresh = ""                        # host mode: a command that regenerates derived files
+  lifecycle = "standing"              # "session": fed only by the session below; "folded": handed back
+  session = ""                        # the CLAUDE_CODE_SESSION_ID that owns a session route
 
 A malformed route warns and is skipped; a missing section means no routes.
 """
@@ -42,6 +44,14 @@ class Mode(enum.StrEnum):
 class Standing(enum.StrEnum):
     ACTIVE = "active"
     PARKED = "parked"
+
+
+class Lifecycle(enum.StrEnum):
+    """Who feeds a route's queue: this queue's briefs, one session's work, or nobody once folded."""
+
+    STANDING = "standing"
+    SESSION = "session"
+    FOLDED = "folded"
 
 
 def unique_terms(every: Iterable[str]) -> tuple[str, ...]:
@@ -97,6 +107,8 @@ class Route:
     land: tuple[str, ...] = ()
     gate: tuple[str, ...] = ()
     refresh: tuple[str, ...] = ()
+    lifecycle: Lifecycle = Lifecycle.STANDING
+    session: str = ""
 
     @classmethod
     def parse(cls, row: Mapping[str, Any], root: pathlib.Path) -> "Route":
@@ -111,6 +123,10 @@ class Route:
         if not is_queue(path):
             raise ValueError("queue is not a queue")
         terms = _words(row, "terms")
+        lifecycle = Lifecycle(_text(row, "lifecycle", Lifecycle.STANDING))
+        session = _text(row, "session")
+        if lifecycle is Lifecycle.SESSION and not session:
+            raise ValueError("a session route needs the session that owns it")
         return cls(
             project,
             path,
@@ -123,6 +139,8 @@ class Route:
             _argv(row, "land"),
             _argv(row, "gate"),
             _argv(row, "refresh"),
+            lifecycle,
+            session,
         )
 
     @property
@@ -131,11 +149,21 @@ class Route:
         return unique_terms((self.project, *self.names, *self.terms))
 
     @property
+    def files_handoffs(self) -> bool:
+        """A session's project-specific work may be filed here; a hold does not stop it."""
+        return self.status is Standing.ACTIVE and self.lifecycle is Lifecycle.STANDING
+
+    @property
     def takes_briefs(self) -> bool:
-        return self.status is Standing.ACTIVE and not self.hold
+        """Briefs of this queue may be routed here; a session route is fed only by its own session."""
+        return self.files_handoffs and not self.hold
+
+    def belongs_to(self, session: str) -> bool:
+        return self.lifecycle is Lifecycle.SESSION and bool(session) and self.session == session
 
     def refusal(self) -> str:
-        return f"{self.project} takes no briefs: " + (self.hold or f"it is {self.status}")
+        standing = self.status if self.status is not Standing.ACTIVE else self.lifecycle
+        return f"{self.project} takes no briefs: " + (self.hold or f"it is {standing}")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -190,5 +218,12 @@ class RouteTable:
     def takers(self) -> tuple[Route, ...]:
         return tuple(r for r in self.routes if r.takes_briefs)
 
+    @property
+    def handoffs(self) -> tuple[Route, ...]:
+        return tuple(r for r in self.routes if r.files_handoffs)
+
     def find(self, project: str) -> Route | None:
         return next((r for r in self.routes if r.project == project), None)
+
+    def owned_by(self, session: str) -> tuple[Route, ...]:
+        return tuple(r for r in self.routes if r.belongs_to(session))

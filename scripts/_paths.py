@@ -40,6 +40,8 @@ PROJECT_MARKER = ".tasks"
 CONFIG_FILE = "tasks.toml"
 DEFAULT_ROOT = "~/tasks"
 DEFAULT_SESSIONS = "~/.claude-tasks/sessions"
+HOME_ENV = "CLAUDE_TASKS_HOME"
+DEFAULT_HOME = "~/.claude-tasks"
 
 # A session id becomes a filename, so anything beyond this set (a `/`, `..`) is refused.
 _SESSION_ID = re.compile(r"[A-Za-z0-9_-]+")
@@ -121,6 +123,12 @@ def binding_path(session_id: str, env: Mapping[str, str] | None = None) -> pathl
     return (
         pathlib.Path(env.get(SESSIONS_ENV) or DEFAULT_SESSIONS).expanduser() / f"{session_id}.toml"
     )
+
+
+def session_queue_path(slug: str, env: Mapping[str, str] | None = None) -> pathlib.Path:
+    """Where the queue of a session project called `slug` is created when no path is given."""
+    env = os.environ if env is None else env
+    return pathlib.Path(env.get(HOME_ENV) or DEFAULT_HOME).expanduser() / "queues" / slug
 
 
 def session_root(env: Mapping[str, str]) -> pathlib.Path | None:
