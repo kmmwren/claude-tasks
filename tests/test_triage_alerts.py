@@ -117,7 +117,7 @@ def test_a_missing_ledger_means_nothing_was_alerted(tmp_path):
 def test_the_alert_names_the_count_each_brief_and_that_none_moved():
     text = alert_text([_alert("s1"), _alert("d1", AlertReason.DROP, "obsolete"), _alert("s2")], 21)
     lines = text.splitlines()
-    assert lines[0].startswith("Tell Katherine, she decides")
+    assert lines[0].startswith("Tell the operator")
     assert "3 briefs" in lines[0] and "none was moved" in lines[0] and "21 more days" in lines[0]
     assert lines[1:] == [
         "stale needs-info (2):",
@@ -125,6 +125,15 @@ def test_the_alert_names_the_count_each_brief_and_that_none_moved():
         "- s2: Title of s2 (untouched for 30 days)",
         "model-suggested drop (1):",
         "- d1: Title of d1 (obsolete)",
+    ]
+
+
+def test_an_unplaced_alert_says_the_brief_matched_no_project_or_the_judge_was_unsure():
+    text = alert_text([_alert("u1", AlertReason.UNPLACED, "place it by hand")], 7)
+    assert text.startswith("Tell the operator") and "her call" not in text
+    assert text.splitlines()[1:] == [
+        "no route placed it (1) the brief matched no project, or the judge was unsure:",
+        "- u1: Title of u1 (place it by hand)",
     ]
 
 

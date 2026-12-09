@@ -7,7 +7,7 @@ import triage
 import triage_close
 from triage_brief import load_inbox
 from triage_quality import Defect, Goal, Quality, Sibling, Siblings, Vetted, recheck
-from triage_route import Placement, RouterPlan
+from triage_route import RouterPlan
 
 from tests.queue_helpers import inbox_text, make_inbox
 
@@ -75,7 +75,7 @@ def test_a_brief_the_router_cannot_place_is_held_and_one_it_places_gains_its_dom
         tmp_path,
         {"placed": _brief("placed", domain=False), "lost": _brief("lost", domain=False)},
     )
-    plan = RouterPlan({"placed": Placement("alpha", "direct")}, {"lost": ("alpha", "beta")})
+    plan = RouterPlan({"placed": "alpha"}, {"lost": ("alpha", "beta")})
     vetted = _vet(root, plan)
     assert _held(vetted) == {"lost": Defect.UNROUTED}
     assert [p.candidate.fields["domain"] for p in vetted.passed] == ["alpha"]

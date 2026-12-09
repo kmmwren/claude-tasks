@@ -6,16 +6,17 @@ import pytest
 import triage
 import triage_route
 from git_sync import SyncResult
-from triage_route import Placement, RouterCli, RouterPlan
+from triage_route import InProcessRouter, RouteLaunch, RouterPlan
 
 from tests.queue_helpers import inbox_text, make_inbox
+from tests.route_helpers import make_queue, route_block
 
 READY = dict(goal="Ship it.", criteria=("It ships.",), blocked_by="[]")
 GATE = triage.Gate({"o/r#2"}.__contains__)
 FILED = inbox_text("filed", context="Per o/r#2.", **READY)
 NOTHING = RouterPlan({}, {})
-DIRECT = RouterPlan({"filed": Placement("alpha", "direct")}, {})
-BY_PR = RouterPlan({"filed": Placement("beta", "pr")}, {})
+DIRECT = RouterPlan({"filed": "alpha"}, {})
+BY_PR = RouterPlan({"filed": "beta"}, {})
 TORN = RouterPlan({}, {"filed": ("alpha", "beta")})
 
 
@@ -102,44 +103,59 @@ def test_no_needs_a_pr_alert_is_raised(tmp_path, events):
     assert report.alerts == [] and bell.texts == []
 
 
-def _run_through_the_cli(tmp_path, monkeypatch, spawn):
-    """Triage over one routable brief with a real `RouterCli` whose detached spawn is `spawn`."""
-    monkeypatch.setattr(triage_route, "spawn_detached", spawn)
-    monkeypatch.setattr(triage_route, "ROUTER_LOG", tmp_path / "router.log")
-    script = tmp_path / "router.py"
-    script.write_text("")
-    root = make_inbox(tmp_path, {"filed": FILED})
-    base = triage.Options(root, True, GATE, None, 5, 1, None, "2026-11-25")
-    monkeypatch.setattr(RouterCli, "plan", lambda self: DIRECT)
-    monkeypatch.setattr(RouterCli, "apply", lambda self, project, ids: True)
-    options = dataclasses.replace(base, router=RouterCli(script), notify=Bell())
-    return triage.run(options), script
+def _configured_queue(tmp_path, *tables):
+    """A queue whose tasks.toml has `tables` and whose inbox holds one routable brief; returns it and the target."""
+    target = make_queue(tmp_path, "shop")
+    route = route_block("shop", target, terms=["cart-api"])
+    root = make_queue(tmp_path, "source", *(tables or (route,)))
+    brief = inbox_text("filed", title="cart-api rewrite", context="Per o/r#2.", **READY)
+    (root / "inbox" / "filed.md").write_text(brief)
+    return root, target
 
 
-def test_a_routed_brief_starts_a_detached_land(tmp_path, events, monkeypatch):
+def _run_in_process(root, monkeypatch):
+    """Triage over `root` with the real in-process router, its detached land recorded rather than started."""
     started = []
-
-    def fake_spawn(launch, args, reason, log_path, cwd, env=None):
-        started.append((launch.argv(args), log_path, cwd))
-        return 1
-
-    report, script = _run_through_the_cli(tmp_path, monkeypatch, fake_spawn)
-    assert report.routed == ["filed"]
-    argv = [triage_route.sys.executable, str(script), "land"]
-    assert started == [(argv, tmp_path / "router.log", tmp_path)]
+    monkeypatch.setattr(
+        triage_route, "spawn_detached", lambda *args, **kwargs: started.append(args) or 1
+    )
+    base = triage.Options(root, True, GATE, None, 5, 1, None, "2026-11-25")
+    opts = dataclasses.replace(base, router=InProcessRouter(root), notify=Bell())
+    return triage.run(opts), started
 
 
-def test_a_router_land_that_cannot_start_is_reported_and_triage_carries_on(
+def test_triage_routes_a_promoted_brief_to_the_project_its_tasks_toml_names(
+    tmp_path, events, monkeypatch
+):
+    root, target = _configured_queue(tmp_path)
+    report, started = _run_in_process(root, monkeypatch)
+    assert report.routed == ["filed"] and report.alerts == [] and report.route_notice == ""
+    assert list(target.glob("*/filed.md")) and len(started) == 1
+    assert started[0][0] == RouteLaunch() and started[0][1] == ["land"]
+
+
+def test_a_queue_with_no_routes_is_promoted_as_before_and_says_nothing(
     tmp_path, events, monkeypatch, capsys
 ):
-    def cannot_start(launch, args, reason, log_path, cwd, env=None):
+    root, target = _configured_queue(tmp_path, "")
+    report, started = _run_in_process(root, monkeypatch)
+    assert report.routes == [] and report.routed == [] and report.route_notice == ""
+    assert (root / "ready" / "filed.md").exists() and started == []
+    assert not list(target.glob("*/filed.md")) and "route" not in capsys.readouterr().err
+
+
+def test_a_routed_brief_that_cannot_start_its_land_is_still_routed(
+    tmp_path, events, monkeypatch, capsys
+):
+    def cannot_start(*args, **kwargs):
         raise OSError("no such interpreter")
 
-    report, _ = _run_through_the_cli(tmp_path, monkeypatch, cannot_start)
+    root, target = _configured_queue(tmp_path)
+    monkeypatch.setattr(triage_route, "spawn_detached", cannot_start)
+    base = triage.Options(root, True, GATE, None, 5, 1, None, "2026-11-25")
+    report = triage.run(dataclasses.replace(base, router=InProcessRouter(root), notify=Bell()))
     assert report.routed == ["filed"] and report.alerts == []
-    err = capsys.readouterr().err
-    assert "triage: router land did not start: no such interpreter" in err
-    assert "promoted briefs stay in the general queue" in err
+    assert "route land did not start: no such interpreter" in capsys.readouterr().err
 
 
 def test_nothing_is_landed_when_nothing_was_routed(tmp_path, events):

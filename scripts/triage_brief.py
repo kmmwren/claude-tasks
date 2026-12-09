@@ -54,9 +54,27 @@ class InboxBrief:
         """Filed through add_task with frontmatter, as opposed to a raw capture the enrich skill has yet to shape."""
         return bool(FRONTMATTER.match(self.text)) and bool(raw_title(self.text))
 
+    @classmethod
+    def read(cls, path: pathlib.Path) -> "InboxBrief | None":
+        """None for a brief moved or closed since it was listed: another writer's move is not a failure."""
+        try:
+            return cls(path, path.read_text(errors="replace"))
+        except FileNotFoundError:
+            return None
+
+    @property
+    def status(self) -> str:
+        """The lifecycle folder the brief sits in."""
+        return self.path.parent.name
+
     @property
     def title(self) -> str:
         return raw_title(self.text) or self.id
+
+    @property
+    def headline(self) -> str:
+        """What names the brief: its id (the file name), title and tags."""
+        return f"{self.id} {self.title} {' '.join(self.tags)}"
 
     @property
     def tags(self) -> tuple[str, ...]:

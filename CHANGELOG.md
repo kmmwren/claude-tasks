@@ -27,6 +27,10 @@
   superseded and duplicate closes claim no completion and skip the check. `[vendor_evidence] data_patterns` and
   `computed_patterns` name a queue's own vendor datasets, and `check_deps` flags a vendor-data brief with no
   `Real tenant:` criterion or one that names a CI job.
+- **`route.py` and the `[routing]` and `[[route]]` tables route a queue's briefs into project queues.** The
+  `route_*` modules score each brief against a route's project, names and terms, copy it into the project
+  queue, optionally ask a configured `judge` about the ambiguous ones, and settle the source once the copy
+  has landed. See README, "Routing briefs into project queues".
 - **A git pre-commit hook runs the done backstop on a hand `git commit`.** `githooks/pre-commit` execs
   `scripts/pre_commit.py`, which applies `done_guard`'s own rules to the briefs staged as added or renamed into
   done/ or parked/ and refuses the commit with the backstop's message. `git_sync` points a queue repo's
@@ -38,6 +42,12 @@
   `/claude-tasks:action-task <id> <id> ...` command for the handed-off briefs, so the successor claims and
   dispatches them in a single message instead of one at a time; a brief id the downstream Stop gate cannot
   parse is printed as its own single-item command so it cannot break the batch.
+- **Routing runs in the plugin, configured in `tasks.toml`.** A `[routing]` section and `[[route]]` tables
+  declare the project queues a queue routes into; `route.py` (`plan`, `apply`, `tick`, ...) and the `route_*`
+  modules replace the external router command. Triage routes in-process and starts `route.py land` detached,
+  hygiene runs `route.py tick` (judge in the judgement phase), and `$CLAUDE_TASKS_ROUTER` is gone. A queue with
+  no `[[route]]` tables routes nothing and warns nothing. Alert text names the operator, not a person, and
+  says why a brief was left unplaced. See docs/design.md, "Project routing".
 - **The commit backstop enforces the same basis as `move_brief`.** `DoneBackstop` returns, to the folder it
   came from, a brief newly filed in done/ with an open criterion or with no criteria and no `closed_reason:`
   that stands without them (`criteria` does not), and a brief newly filed in parked/ with no `parked_reason:`

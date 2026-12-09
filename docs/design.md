@@ -145,12 +145,67 @@ branches are in [queue-sync.md](queue-sync.md). On top of that:
 - A brief lives in one queue. A wait across queues is a `<queue>:<id>` blocker, resolved against the
   roots in `$CLAUDE_TASKS_ROOTS`; `check_deps.py` reports a reference to an unknown queue or brief as
   `dangling`.
-- Moving a brief from the generic queue into the project that owns it is the router, personal tooling
-  outside this repo. It scores each brief against the registry's project names and `route_terms`,
-  moves the unambiguous ones into `direct` queues, and leaves `routed/<id>.md` as a pointer in the
-  brief's place, never a copy. Hygiene runs it as `router.py tick --no-judge` for the generic queue
-  only, so an ambiguous brief waits for a judged pass.
+- Moving a brief out of a queue into the project that owns it is routing, configured in that queue's
+  `tasks.toml` and described in [Project routing](#project-routing). A routed brief leaves
+  `routed/<id>.md` as a pointer in its place, never a copy.
 - A session project folded back into its parent leaves a `moved_to:` stub (`fold_session.py`).
+
+### Project routing
+
+A queue routes its briefs into project queues from its own `tasks.toml`; no personal tooling is
+involved. A queue with no `[[route]]` tables routes nothing and warns nothing.
+
+```toml
+[routing]
+shared_terms = ["hook", "scheduler"]   # a brief strong on these and on no route stays in this queue
+judge = "my-judge --model small"       # optional command that decides the ambiguous briefs
+
+[[route]]
+project = "checkout"                   # the name a brief is scored against and routed by
+queue = "~/code/shop/.tasks"           # the queue that takes the briefs; relative paths are from this queue
+names = ["Checkout rewrite"]           # further names that score like the project
+terms = ["cart-api", "PAY-1042"]       # absent: the target queue's own [routing] terms
+mode = "direct"                        # "direct" writes into the queue and pushes; "host" lands it
+status = "active"                      # "parked" takes nothing
+hold = ""                              # a reason: takes nothing, and the plan shows why
+milestone = ""                         # tag each copy with this milestone
+land = ""                              # host mode: command that lands the copies
+gate = ""                              # host mode: command that must pass before landing
+refresh = ""                           # host mode: command that regenerates derived files
+```
+
+A malformed `[[route]]` or `[routing]` warns and is skipped; the rest still apply.
+
+**Scoring.** A title or tag hit on a route's project, names or terms counts three, a body hit one
+(`TITLE_WEIGHT` and `STRONG` in `route_score.py`). A brief moves without judgement when exactly one
+route scores and it scores at least three there, and the queue's `shared_terms` do not also score
+three. It is ambiguous when several routes score or the one that does scores weakly. A brief strong
+on `shared_terms` and on no route stays put.
+
+**Tick order.** `route.py tick` runs, in order: settle (replace briefs whose copy has landed with a
+pointer), plan, apply (copy each unambiguous brief into its project queue), judge (the ambiguous
+ones, when a `judge` is configured; `--no-judge` skips it), land (publish copies not yet landed, then
+settle again). The source brief stays until its copy reaches the project queue's upstream; one that
+finishes in the source queue first closes its route and leaves no pointer. Triage runs the same
+modules in-process at promotion and starts `route.py land` detached when it routed something. Hygiene
+runs `route.py tick --no-judge` in the deterministic phase and `route.py tick` in the judgement phase.
+`route.py plan`, `apply`, `decide`, `recall`, `settle` and `land` run the steps one at a time.
+
+**Judge hook.** The `judge` command is run in the queue root with a JSON list on stdin, one object
+per ambiguous brief, in batches (`BATCH` in `route_judge.py`):
+
+```json
+[{"id": "b1", "title": "...", "status": "ready", "text": "an excerpt of the brief",
+  "candidates": [{"project": "checkout", "names": ["Checkout rewrite"]}]}]
+```
+
+It answers a JSON object of id to verdict on stdout, `{"b1": "checkout"}`. A verdict is one of the
+brief's candidate projects (the brief moves), `generic` (it stays and is not asked about again until
+it changes) or `unsure`. `unsure`, or a project that is not a candidate, is recorded and raised once
+as an `UNPLACED` alert: the brief matched no project or the judge was unsure. A judge that exits
+non-zero, times out, prints invalid JSON or an empty object, or leaves a brief out decides nothing:
+the briefs stay where they are and are asked about again on the next tick, with an alert raised at
+most once per `[triage] stale_days`. A judge that crashes never stops the tick from landing.
 
 ### Triggers, phases and the lease
 
@@ -162,10 +217,11 @@ Any trigger calls `maintain.py --tier laptop|cloud`. After the wake step above, 
 | `unblock` | deterministic | releases blocked briefs whose waits are done |
 | `dep-check` | deterministic | `check_deps.py`; findings are reported, not a failure |
 | `blocker-recheck` | deterministic | re-tests external blockers (personal tooling, generic queue only) |
-| `route` | deterministic | the router above |
+| `route` | deterministic | `route.py tick --no-judge`: settle, plan, apply, land |
 | `triage-mechanical` | deterministic | `triage.py promote --apply`: promote, merge duplicates, close on evidence |
 | `board` | deterministic | regenerates the board |
 | `triage-judge` | judgement | `triage.py promote --apply --llm`: model verdicts, drop alerts |
+| `route-judge` | judgement | `route.py tick`: the configured judge places the ambiguous briefs |
 | `board-after-judge` | judgement | regenerates the board |
 
 - The deterministic phase needs no Claude credits and always runs. The judgement phase runs only when
