@@ -309,9 +309,7 @@ def _short_log(root: pathlib.Path, rev_range: str) -> str:
     return "; ".join(out.splitlines()) or "none"
 
 
-AHEAD_ALERT = (
-    20  # unpushed commits past which a deferred push is a standing alert, not a transient one
-)
+AHEAD_ALERT = 20  # INFERRED: unpushed commits past which a deferred push is a standing alert, not a transient one
 
 
 def _unpushed_count(root: pathlib.Path) -> int:
