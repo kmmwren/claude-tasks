@@ -234,6 +234,104 @@ def test_a_failing_gate_stops_the_landing_and_says_so(tmp_path, capsys):
     assert "route: shop gate failed" in capsys.readouterr().err
 
 
+def names_copies(*names: str, prefix: str = "ready") -> tuple[str, ...]:
+    """A gate that fails, naming each of `names` still under `prefix/`, and passes once none is left."""
+    return python_step(
+        "import os, sys\n"
+        f"left = [n for n in {list(names)!r} if os.path.exists('{prefix}/' + n)]\n"
+        f"[print('rejected {prefix}/' + n) for n in left]\n"
+        "sys.exit(1 if left else 0)"
+    )
+
+
+def copies_in(queue: pathlib.Path, *names: str) -> list[pathlib.Path]:
+    (queue / "ready").mkdir(parents=True, exist_ok=True)
+    found = [queue / "ready" / name for name in names]
+    for path in found:
+        path.write_text("copy\n")
+    return found
+
+
+def test_a_gate_naming_an_uncommitted_copy_removes_it_and_the_rest_land(tmp_path, capsys):
+    kept, culled = copies_in(tmp_path, "a.md", "b.md")
+    route = route_to(
+        tmp_path,
+        mode=Mode.HOST,
+        refresh=appends("refresh"),
+        gate=names_copies("b.md"),
+        land=appends("land"),
+    )
+
+    assert Host(route).publish([kept, culled], "m") is True
+
+    assert kept.exists() and not culled.exists()
+    assert steps_run(tmp_path) == ["refresh", "refresh", "land"]
+    assert "gate rejected b" in capsys.readouterr().err
+
+
+def test_a_gate_naming_a_copy_by_its_path_from_land_dir_removes_it(tmp_path):
+    queue = tmp_path / "q"
+    (copy,) = copies_in(queue, "b.md")
+    route = route_to(
+        queue,
+        mode=Mode.HOST,
+        gate=names_copies("b.md", prefix="q/ready"),
+        land=appends("land"),
+        land_dir="..",
+    )
+
+    assert Host(route).publish([copy], "m") is False
+
+    assert not copy.exists()
+    assert not (tmp_path / "steps.log").exists()
+
+
+def test_a_gate_naming_no_copy_stops_the_landing_and_keeps_every_copy(tmp_path):
+    copies = copies_in(tmp_path, "a.md")
+    route = route_to(tmp_path, mode=Mode.HOST, gate=appends("gate", 1), land=appends("land"))
+
+    assert Host(route).publish(copies, "m") is False
+
+    assert copies[0].exists()
+    assert steps_run(tmp_path) == ["gate"]
+
+
+def test_a_gate_that_rejects_every_copy_lands_nothing(tmp_path):
+    copies = copies_in(tmp_path, "a.md", "b.md")
+    route = route_to(
+        tmp_path, mode=Mode.HOST, gate=names_copies("a.md", "b.md"), land=appends("land")
+    )
+
+    assert Host(route).publish(copies, "m") is False
+
+    assert not any(c.exists() for c in copies)
+    assert steps_run(tmp_path) == []
+
+
+def test_a_copy_git_already_tracks_is_never_removed_by_the_gate(tmp_path):
+    (tracked,) = copies_in(tmp_path, "a.md")
+    git(tmp_path, "init", "-q")
+    git(tmp_path, "add", "ready/a.md")
+    git(tmp_path, "-c", "user.email=t@t.t", "-c", "user.name=t", "commit", "-qm", "seed")
+    route = route_to(tmp_path, mode=Mode.HOST, gate=names_copies("a.md"), land=appends("land"))
+
+    assert Host(route).publish([tracked], "m") is False
+
+    assert tracked.exists()
+    assert steps_run(tmp_path) == []
+
+
+def test_steps_run_from_land_dir_with_the_queue_below_it(tmp_path):
+    queue = tmp_path / "q"
+    queue.mkdir()
+    where = python_step("import os; open('where.txt', 'w').write(os.getcwd())")
+    route = route_to(queue, mode=Mode.HOST, land=where, land_dir="..")
+
+    assert Host(route).publish([], "m") is True
+
+    assert (tmp_path / "where.txt").read_text() == str(tmp_path.resolve())
+
+
 def test_a_host_route_with_no_land_command_lands_the_host_queue(tmp_path, monkeypatch):
     seen = []
     monkeypatch.setattr(

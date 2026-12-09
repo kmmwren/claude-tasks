@@ -4,7 +4,8 @@ route_deliver.py: put a routed brief's copy into its project's queue and get it 
 A `direct` route commits and pushes the copy as soon as it is written. A `host` route leaves the copy
 on disk and publishes it from `land`, running the route's `refresh` and `gate` commands first and its
 `land` command after (host_land when it names none), because a host repo may need generated files
-rebuilt or checks passed before anything reaches its branch.
+rebuilt or checks passed before anything reaches its branch. The commands run in the route's
+`land_dir`; a gate that names an uncommitted copy has it removed, so the rest still land.
 """
 
 import abc
@@ -159,10 +160,10 @@ class Copy:
 
 @dataclasses.dataclass(frozen=True)
 class StepResult:
-    """One command a route runs in its queue."""
+    """One command a route runs, with everything it printed."""
 
     ok: bool
-    tail: str
+    output: str
 
     @classmethod
     def of(cls, argv: Sequence[str], cwd: pathlib.Path) -> "StepResult":
@@ -172,8 +173,36 @@ class StepResult:
             )
         except (OSError, subprocess.TimeoutExpired) as err:
             return cls(False, f"{type(err).__name__}: {err}")
-        tail = (done.stdout + done.stderr).strip().splitlines()[-5:]
-        return cls(done.returncode == 0, "\n".join(tail))
+        return cls(done.returncode == 0, f"{done.stdout}\n{done.stderr}".strip())
+
+    @property
+    def tail(self) -> str:
+        return "\n".join(self.output.splitlines()[-5:])
+
+    def naming(self, copy: pathlib.Path, cwd: pathlib.Path) -> str | None:
+        """The output line that names `copy` by its path from `cwd` or by its filename, if any."""
+        relative = re.escape(os.path.relpath(copy, cwd))
+        pattern = re.compile(rf"(?<![\w.-])(?:{relative}|{re.escape(copy.name)})(?![\w-])")
+        return next(
+            (line.strip() for line in self.output.splitlines() if pattern.search(line)), None
+        )
+
+
+def untracked(queue: pathlib.Path, paths: Sequence[pathlib.Path]) -> list[pathlib.Path]:
+    """The paths git has never seen, which are all of them when `queue` is in no repository: only these may be culled."""
+    try:
+        done = subprocess.run(
+            ["git", "-C", str(queue), "ls-files", "--others", "--exclude-standard"],
+            capture_output=True,
+            text=True,
+            timeout=STEP_TIMEOUT_S,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return list(paths)
+    if done.returncode != 0:
+        return list(paths)
+    listed = set(done.stdout.splitlines())
+    return [p for p in paths if os.path.relpath(p, queue) in listed]
 
 
 class Delivery(abc.ABC):
@@ -208,18 +237,53 @@ class Host(Delivery):
     def publish(self, paths: Sequence[pathlib.Path], message: str) -> bool:
         """Refresh, gate, then land; a step that fails stops the rest and is reported."""
         route = self.route
-        for name, argv in (("refresh", route.refresh), ("gate", route.gate)):
-            if argv and not self._passes(name, argv):
-                return False
+        kept = self._gated(paths)
+        if kept is None or (paths and not kept):
+            return False
         if route.land:
             return self._passes("land", route.land)
         return host_land.land_host_queue(route.queue, message)
 
+    def _gated(self, paths: Sequence[pathlib.Path]) -> list[pathlib.Path] | None:
+        """The copies left once refresh and gate have passed, None when a step failed.
+
+        A copy the gate's output names, and git has never seen, is removed (its source stays, so a
+        later land re-makes it) and refresh and gate rerun without it; a gate naming none fails.
+        """
+        route, live = self.route, list(paths)
+        cullable = untracked(route.queue, live) if route.gate else []
+        while live or not paths:
+            if route.refresh and not self._passes("refresh", route.refresh):
+                return None
+            if not route.gate:
+                return live
+            run = StepResult.of(route.gate, route.step_dir)
+            if run.ok:
+                return live
+            named = {
+                p: line for p in cullable if p in live and (line := run.naming(p, route.step_dir))
+            }
+            if not named:
+                self._report("gate", run)
+                return None
+            for copy, line in named.items():
+                copy.unlink(missing_ok=True)
+                live.remove(copy)
+                print(
+                    f"route: {route.project} gate rejected {copy.stem}; it stays in its source queue "
+                    f"and the rest land: {line}",
+                    file=sys.stderr,
+                )
+        return live
+
     def _passes(self, name: str, argv: Sequence[str]) -> bool:
-        run = StepResult.of(argv, self.route.queue)
+        run = StepResult.of(argv, self.route.step_dir)
         if not run.ok:
-            print(f"route: {self.route.project} {name} failed: {run.tail}", file=sys.stderr)
+            self._report(name, run)
         return run.ok
+
+    def _report(self, name: str, run: StepResult) -> None:
+        print(f"route: {self.route.project} {name} failed: {run.tail}", file=sys.stderr)
 
 
 def delivery_for(route: Route) -> Delivery:
