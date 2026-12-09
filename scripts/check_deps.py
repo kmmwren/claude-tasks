@@ -57,7 +57,6 @@ from decision_consistency import (
     Document,
     Finding,
     binding_decisions,
-    broad_nouns,
     findings_for,
 )
 from deps import (
@@ -158,9 +157,9 @@ def _decision_problems(
 ) -> list[Problem]:
     """One finding per brief still to be done and decision whose nouns the brief names without citing it.
 
-    A noun found in more of the queue's briefs than MAX_DOCUMENTS_PER_NOUN names a common tool, not what the
-    decision replaced, so it is left out. The detail carries the decision and its nouns, never a line number,
-    so the daily alert keeps one stable key per brief and decision.
+    findings_for decides which matches count: no broad noun, two nouns, a brief older than the decision. The
+    detail carries the decision and its nouns, never a line number, so the daily alert keeps one stable key per
+    brief and decision.
     """
     if not directory.is_dir():
         return []
@@ -175,12 +174,9 @@ def _decision_problems(
 
 
 def _contradictions(decision: Decision, corpus: Corpus) -> list[Problem]:
-    found = findings_for(decision, corpus)
-    broad = broad_nouns(found)
     by_brief: dict[str, list[Finding]] = {}
-    for f in found:
-        if f.noun not in broad:
-            by_brief.setdefault(f.path.stem, []).append(f)
+    for f in findings_for(decision, corpus):
+        by_brief.setdefault(f.path.stem, []).append(f)
     return [
         Problem("decision-contradiction", brief_id, _contradiction_detail(decision, items))
         for brief_id, items in by_brief.items()

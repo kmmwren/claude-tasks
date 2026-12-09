@@ -16,7 +16,10 @@
   the `**Nouns:**` of a decision in the decisions directory without citing it is a `decision-contradiction`;
   cite the decision (`Consistent with <id>: <why>`) or update the brief. The matcher is
   `scripts/decision_consistency.py`, which also runs as a retro CLI: `decision_consistency.py <decision>
-  --roots <queue root> ...`.
+  --roots <queue root> ...`. A brief counts only when it names at least two of the decision's nouns (a common
+  tool in more than 25 briefs never counts towards the two) and its `updated:` day is before the decision's
+  day, taken from the file name's date prefix or its `**Decided by:**` line; when either date is missing,
+  the noun rule alone decides.
 - **`init_queue.py --milestones <file>` turns milestones on when the queue is created.** It writes a live
   `milestones = "<file>"` into `tasks.toml` in place of the commented example; unset, milestones stay off.
 

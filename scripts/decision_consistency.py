@@ -15,6 +15,7 @@ queue's open briefs and a decisions directory; a host may build its own corpus (
 
 import argparse
 import dataclasses
+import datetime
 import pathlib
 import re
 import sys
@@ -25,8 +26,15 @@ OPEN_FOLDERS = ("inbox", "ready", "in-progress", "blocked", "parked")
 MIN_FLOOR_NOUN = 5
 # A noun in more open documents than this names a common tool, not what one decision replaced.
 MAX_DOCUMENTS_PER_NOUN = 25
+# One shared noun is a coincidence of vocabulary; two place a document in the territory the decision covers.
+MIN_NOUNS_PER_DOCUMENT = 2
 RECORD_ID = re.compile(r"^D-\d+")
 STEM_PREFIX = re.compile(r"^(?:\d{4}-\d{2}-\d{2}|D-\d+)-")
+DAY = r"(\d{4}-\d{2}-\d{2})"
+STEM_DAY = re.compile(r"^" + DAY)
+DECIDED_LINE = re.compile(r"^\*\*Decided(?: by)?:\*\*[^\n]*?" + DAY, re.I | re.M)
+FRONTMATTER = re.compile(r"\A---\n(.*?)\n---", re.S)
+UPDATED_FIELD = re.compile(r"^updated:[ \t]*['\"]?" + DAY, re.M)
 SUPERSEDED_LINE = re.compile(r"^\*\*Superseded by:\*\*", re.I | re.M)
 NOUNS_LINE = re.compile(r"\*\*Nouns:\*\*[ \t]*(.+)", re.I)
 NOUNS_ROW = re.compile(r"^\|[ \t]*Nouns[ \t]*\|[ \t]*(.+?)[ \t]*\|?[ \t]*$", re.I | re.M)
@@ -74,6 +82,13 @@ def floor_nouns(text: str) -> tuple[str, ...]:
     return tuple(s for s in spans if len(s) >= MIN_FLOOR_NOUN and not PLACEHOLDER.search(s))
 
 
+def day(match: re.Match[str] | None) -> datetime.date | None:
+    try:
+        return datetime.date.fromisoformat(match.group(1)) if match else None
+    except ValueError:
+        return None
+
+
 def unique(items: Iterable[str]) -> tuple[str, ...]:
     """First spelling of each phrase, since `entity chain` and `entity-chain` match the same text."""
     first: dict[str, str] = {}
@@ -88,15 +103,18 @@ class Decision:
     nouns: tuple[str, ...]
     declared: bool
     superseded: bool = False
+    decided: datetime.date | None = None
 
     @classmethod
     def from_text(cls, name: str, text: str, override: Sequence[str] = ()) -> "Decision":
         """`override` stands in for the file's own nouns, for a retro run against a decision that has none."""
+        stem = pathlib.Path(name).stem
+        decided = day(STEM_DAY.match(stem)) or day(DECIDED_LINE.search(text))
         if override:
-            return cls(pathlib.Path(name).stem, unique(override), True)
+            return cls(stem, unique(override), True, decided=decided)
         named = declared_nouns(text)
         nouns = unique([*named, *floor_nouns(text)])
-        return cls(pathlib.Path(name).stem, nouns, bool(named), bool(SUPERSEDED_LINE.search(text)))
+        return cls(stem, nouns, bool(named), bool(SUPERSEDED_LINE.search(text)), decided)
 
     @classmethod
     def from_file(cls, path: pathlib.Path, override: Sequence[str] = ()) -> "Decision":
@@ -123,6 +141,15 @@ class Decision:
 
     def cited_in(self, text: str) -> bool:
         return any(c.in_text(text) for c in self.citations())
+
+    @property
+    def nouns_required(self) -> int:
+        """A decision naming one noun can still be contradicted, so the bar never exceeds what it names."""
+        return min(MIN_NOUNS_PER_DOCUMENT, len(self.nouns))
+
+    def predates(self, doc: "Document") -> bool:
+        """A document changed on or after the decision was written knowing it; an undated side cannot tell."""
+        return self.decided is None or doc.changed is None or doc.changed < self.decided
 
 
 def binding_decisions(directory: pathlib.Path) -> list[Decision]:
@@ -153,6 +180,12 @@ class Document:
     def cites(self, decision: Decision) -> bool:
         return any(decision.cited_in(t) for t in (self.working, self.upstream) if t is not None)
 
+    @property
+    def changed(self) -> datetime.date | None:
+        """The `updated:` day of the working copy's frontmatter."""
+        head = FRONTMATTER.match(self.working)
+        return day(UPDATED_FIELD.search(head.group(1))) if head else None
+
 
 class Corpus:
     """The open documents a decision is checked against."""
@@ -179,7 +212,7 @@ def queue_corpus(roots: Iterable[pathlib.Path]) -> Corpus:
     return Corpus(documents)
 
 
-def findings_for(decision: Decision, corpus: Corpus) -> list[Finding]:
+def matches(decision: Decision, corpus: Corpus) -> list[Finding]:
     """The first line of each document naming one of the decision's nouns without citing the decision."""
     nouns = [Phrase(n) for n in decision.nouns]
     found: list[Finding] = []
@@ -187,6 +220,26 @@ def findings_for(decision: Decision, corpus: Corpus) -> list[Finding]:
         if not (doc.retired or doc.cites(decision)):
             found += _first_lines(doc.path, doc.working, nouns)
     return found
+
+
+def findings_for(decision: Decision, corpus: Corpus) -> list[Finding]:
+    """The matches worth reporting: no broad noun, enough nouns per document, and the document predates the decision.
+
+    Broad nouns go first, so a common tool never makes up a document's count.
+    """
+    found = matches(decision, corpus)
+    broad = broad_nouns(found)
+    by_path: dict[pathlib.Path, list[Finding]] = {}
+    for f in found:
+        if f.noun not in broad:
+            by_path.setdefault(f.path, []).append(f)
+    dated = {doc.path: doc for doc in corpus.documents()}
+    return [
+        f
+        for path, items in by_path.items()
+        if len(items) >= decision.nouns_required and decision.predates(dated[path])
+        for f in items
+    ]
 
 
 def _first_lines(path: pathlib.Path, text: str, nouns: Sequence[Phrase]) -> list[Finding]:

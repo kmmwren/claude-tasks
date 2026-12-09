@@ -1,5 +1,6 @@
 """decision_consistency: nouns, citations, matching over a corpus of open documents, and the retro CLI."""
 
+import datetime
 import pathlib
 
 import decision_consistency as dc
@@ -107,7 +108,7 @@ def test_findings_name_uncited_documents_with_the_first_line(tmp_path):
     decision = dc.Decision.from_text(RECORD, RECORD_TEXT)
     stale = write(
         tmp_path / "ready" / "stale.md",
-        "# Brief\n\nok\nCriterion: column datasrc_event_id exists\n",
+        "# Brief\n\nok\nCriterion: column datasrc_event_id exists\nfrom meta.common_model\n",
     )
     write(
         tmp_path / "ready" / "marked.md",
@@ -115,18 +116,21 @@ def test_findings_name_uncited_documents_with_the_first_line(tmp_path):
     )
     write(tmp_path / "ready" / "unrelated.md", "nothing here")
     found = dc.findings_for(decision, dc.queue_corpus([tmp_path]))
-    assert found == [dc.Finding(stale, "datasrc_event_id", 4)]
+    assert found == [
+        dc.Finding(stale, "datasrc_event_id", 4),
+        dc.Finding(stale, "meta.common_model", 5),
+    ]
 
 
 def test_a_document_cited_only_upstream_or_retired_is_consistent(tmp_path):
     decision = dc.Decision.from_text(RECORD, RECORD_TEXT)
-    uncited = "uses datasrc_event_id\n"
+    uncited = "uses datasrc_event_id from meta.common_model\n"
     docs = [
         dc.Document(tmp_path / "a.md", uncited, upstream="Consistent with D-069: fine\n" + uncited),
         dc.Document(tmp_path / "b.md", uncited, retired=True),
         dc.Document(tmp_path / "c.md", uncited, upstream=uncited),
     ]
-    assert [f.path.name for f in dc.findings_for(decision, dc.Corpus(docs))] == ["c.md"]
+    assert {f.path.name for f in dc.findings_for(decision, dc.Corpus(docs))} == {"c.md"}
 
 
 def test_a_noun_in_too_many_documents_is_broad():
@@ -144,6 +148,68 @@ def test_render_groups_a_documents_nouns_on_its_first_line():
     assert out == "  ready/b.md:3 names `one`, `two`"
 
 
+ENTITY_DAY = datetime.date(2026, 12, 7)
+BOTH_NOUNS = "Add a refresh-entity-chain job to the ECS task.\n"
+
+
+def dated(path: pathlib.Path, body: str, updated: str = "") -> dc.Document:
+    head = f"---\nid: {path.stem}\nupdated: {updated}\n---\n" if updated else ""
+    return dc.Document(path, head + body)
+
+
+def test_decided_comes_from_the_stem_or_the_decided_by_line():
+    assert dc.Decision.from_text(ENTITY, ENTITY_TEXT).decided == ENTITY_DAY
+    by_line = RECORD_TEXT + "\n**Decided by:** someone, session ab12, 2026-11-18\n"
+    assert dc.Decision.from_text(RECORD, by_line).decided == datetime.date(2026, 11, 18)
+    assert dc.Decision.from_text(RECORD, RECORD_TEXT).decided is None
+
+
+def test_changed_is_the_frontmatter_updated_day_only():
+    assert dated(pathlib.Path("a.md"), "x", "2026-12-01").changed == datetime.date(2026, 12, 1)
+    assert dc.Document(pathlib.Path("b.md"), "body\nupdated: 2026-12-01\n").changed is None
+    assert dated(pathlib.Path("c.md"), "x", "2026-13-40").changed is None
+
+
+def test_a_document_naming_one_noun_is_not_a_finding():
+    decision = dc.Decision.from_text(ENTITY, ENTITY_TEXT)
+    one = dated(pathlib.Path("one.md"), "the refresh-entity-chain job\n", "2026-12-01")
+    assert dc.findings_for(decision, dc.Corpus([one])) == []
+
+
+@pytest.mark.parametrize(
+    "updated, flagged",
+    [("2026-12-06", True), ("2026-12-07", False), ("2026-12-08", False), ("", True)],
+)
+def test_a_two_noun_document_counts_only_when_it_predates_the_decision(updated, flagged):
+    decision = dc.Decision.from_text(ENTITY, ENTITY_TEXT)
+    doc = dated(pathlib.Path("b.md"), BOTH_NOUNS, updated)
+    assert bool(dc.findings_for(decision, dc.Corpus([doc]))) is flagged
+
+
+def test_an_undated_decision_falls_back_to_the_noun_rule():
+    decision = dc.Decision.from_text(RECORD, RECORD_TEXT)
+    late = dated(pathlib.Path("late.md"), "datasrc_event_id in meta.common_model\n", "2027-01-01")
+    assert [f.noun for f in dc.findings_for(decision, dc.Corpus([late]))] == [
+        "datasrc_event_id",
+        "meta.common_model",
+    ]
+
+
+def test_a_one_noun_decision_needs_only_its_one_noun():
+    decision = dc.Decision.from_text("2026-12-07-x.md", "**Nouns:** `refresh-entity-chain`\n")
+    doc = dated(pathlib.Path("b.md"), "the refresh-entity-chain job\n")
+    assert decision.nouns_required == 1
+    assert len(dc.findings_for(decision, dc.Corpus([doc]))) == 1
+
+
+def test_a_broad_noun_never_makes_up_a_documents_count():
+    decision = dc.Decision.from_text(ENTITY, ENTITY_TEXT)
+    crowd = [dated(pathlib.Path(f"c{i}.md"), "the ECS task\n") for i in range(26)]
+    both = dated(pathlib.Path("both.md"), BOTH_NOUNS)
+    assert dc.findings_for(decision, dc.Corpus([*crowd, both])) == []
+    assert dc.broad_nouns(dc.matches(decision, dc.Corpus([*crowd, both]))) == {"ECS task": 27}
+
+
 @pytest.fixture
 def queue(tmp_path):
     return tmp_path / "proj" / ".tasks"
@@ -151,10 +217,12 @@ def queue(tmp_path):
 
 def test_cli_lists_findings_and_exits_nonzero(queue, tmp_path, capsys):
     decision = write(tmp_path / ENTITY, ENTITY_TEXT)
-    stale = write(queue / "inbox" / "stale.md", "Run the refresh entity chain job\n")
+    stale = write(
+        queue / "inbox" / "stale.md", "Run the refresh entity chain job in the ECS task\n"
+    )
     assert dc.main([str(decision), "--roots", str(queue)]) == 1
     out = capsys.readouterr().out
-    assert f"{stale}:1 names `refresh-entity-chain`" in out and "(declared)" in out
+    assert f"{stale}:1 names `refresh-entity-chain`, `ECS task`" in out and "(declared)" in out
 
 
 def test_cli_with_nouns_standing_in_and_no_finding_exits_zero(queue, tmp_path, capsys):

@@ -486,7 +486,26 @@ def test_a_noun_in_too_many_briefs_names_a_common_tool_and_is_skipped(tmp_path, 
     _decisions(tmp_path, monkeypatch, **{DECISION: NOUNS})
     crowd = {f"c{i}": {"body": "## Goal\n\nthe ECS task\n"} for i in range(26)}
     root = make_queue(tmp_path, {**crowd, "stale": {"body": "## Goal\n\nrefresh-entity-chain\n"}})
-    assert [(p.brief, "ECS task" in p.detail) for p in _contradictions(root)] == [("stale", False)]
+    assert _contradictions(root) == []
+
+
+def test_a_brief_naming_one_noun_is_not_flagged(tmp_path, monkeypatch):
+    _decisions(tmp_path, monkeypatch, **{DECISION: NOUNS})
+    root = make_queue(tmp_path, {"b": {"body": "## Goal\n\nthe refresh-entity-chain job\n"}})
+    assert _contradictions(root) == []
+
+
+@pytest.mark.parametrize(
+    "updated, flagged",
+    [("2026-12-06", ["stale"]), ("2026-12-07", []), ("2026-12-09", []), ("", ["stale"])],
+)
+def test_a_two_noun_brief_is_flagged_only_when_updated_before_the_decision(
+    tmp_path, monkeypatch, updated, flagged
+):
+    _decisions(tmp_path, monkeypatch, **{DECISION: NOUNS})
+    body = "## Goal\n\nAdd a refresh-entity-chain job to the ECS task.\n"
+    root = make_queue(tmp_path, {"stale": {"body": body, "updated": updated}})
+    assert [p.brief for p in _contradictions(root)] == flagged
 
 
 def test_a_missing_decisions_directory_reports_nothing(tmp_path, monkeypatch):
