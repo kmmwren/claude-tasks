@@ -165,6 +165,12 @@ Sharpen the file the grep found, in the folder it is in now. Never append to a r
 `inbox/<id>.md` path: if the brief moved meanwhile, the append re-creates it. `git_sync.py`
 refuses to commit such a re-created id.
 
+When sharpening a brief, replace its one `## Handoff` section with the current state and keep the whole
+brief under the pre-commit size cap (`MAX_BRIEF_BYTES` in `scripts/brief_growth.py`): git holds the
+history, so cite a sha instead of pasting earlier handoffs, logs or peer messages. A peer reply is
+retired with `transition.py move <id> done --settle-with <where it was answered>` plus one line in the
+parent brief, never by copying its body there.
+
 ## Before filing: dependencies in fields, never only in prose
 
 - A wait written only in the context ("after #942 merges", "once the design is approved")
