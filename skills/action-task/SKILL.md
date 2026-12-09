@@ -18,13 +18,18 @@ All commands below resolve the queue via `$CLAUDE_TASKS_DIR` → nearest `.tasks
 
 `/claude-tasks:action-task a b c`, the form a resume prompt prints, starts every named brief at once:
 
-1. Resolve and gate each id as in steps 1 to 3. One that needs input or is blocked is not started:
-   the reply names it as `[hold: <id> <reason>]`, which the resume Stop gate accepts; the rest go ahead.
-2. Claim each with step 4's `transition.py move <id> in-progress --assignee ...`, one call per id.
-3. In ONE message, dispatch one background Agent per claimed brief. Each prompt names its brief
-   id and path and says to work the success criteria in its own worktree, leaving the change
-   uncommitted.
-4. As each agent reports, the session commits, pushes, opens the PR, watches CI and closes the
+1. Run ONE command; it gates and claims every id from frontmatter alone:
+   ```bash
+   python3 "${CLAUDE_PLUGIN_ROOT}/scripts/fan_out.py" a b c
+   ```
+   It prints `dispatch: <id> <path>` for a brief it claimed as this session, and
+   `[hold: <id> <reason>]` for one that needs input, is blocked, is done or is held by another
+   session; the resume Stop gate accepts the hold lines. Never read a brief body here: the
+   coordinator's context is what forces the next handoff, and each agent reads its own brief.
+2. In ONE message, dispatch one background Agent per `dispatch:` line. Each prompt names its brief
+   id and path and says to read the brief, then work the success criteria in its own worktree,
+   leaving the change uncommitted.
+3. As each agent reports, the session commits, pushes, opens the PR, watches CI and closes the
    brief with step 6. Agents never commit, push or watch.
 
 With one id, the flow below runs unchanged.
