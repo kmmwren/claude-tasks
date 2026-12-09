@@ -487,6 +487,26 @@ def test_a_push_settles_a_brief_origin_filed_further_along_since_the_commit(tmp_
     assert "parked" not in capsys.readouterr().out
 
 
+def test_a_clash_git_cannot_settle_parks_the_commits_and_defers_the_push(
+    tmp_path, monkeypatch, capsys
+):
+    repo = make_repo(tmp_path)
+    other = _clone_other(tmp_path)
+    (other / "done").mkdir(exist_ok=True)
+    _push_from_other(other, "done/moved.md", "closed\n")
+    (repo / "inbox" / "moved.md").write_text("\nlate note\n")
+    monkeypatch.setattr(git_sync, "_settle_clashes", lambda wt, clashes: False)
+
+    assert git_sync.sync_commit_and_push("brief(moved): note", root=repo, ids=["moved"]) is False
+
+    out, branch = capsys.readouterr().out, git_sync._wip_branch()
+    assert "could not settle a duplicate brief id" in out
+    assert f"local commits parked on origin/{branch}" in out
+    assert "inbox/moved.md" not in committed_files(repo, "origin/main")
+    parked = git(repo, "ls-remote", "--heads", "origin", branch).stdout.split()[0]
+    assert parked == git(repo, "rev-parse", "HEAD").stdout.strip()
+
+
 def test_a_push_settles_a_brief_local_filed_further_along_than_origin(tmp_path):
     repo = make_repo(tmp_path)
     _seed_brief(repo, "inbox", "ahead")
