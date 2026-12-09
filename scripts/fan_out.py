@@ -26,7 +26,8 @@ from collections.abc import Sequence
 
 from _paths import SESSION_ENV, known_roots, require_queue, resolve_root
 from deps import Brief, brief_id, done_ids, fm, fm_repeated, unmet
-from git_sync import sync_commit
+from git_sync import sync_commit, warn_if_deferred
+from picks import note_choice
 from transition import find_brief, move_brief
 
 SESSION_PREFIX_LENGTH = 8
@@ -81,28 +82,31 @@ def hold_reason(brief: Brief, me: str, done: set[str]) -> str | None:
     return f"claimed by {held}" if held and held != me else None
 
 
-def claim(brief: Brief, root: pathlib.Path, me: str, sync: bool) -> pathlib.Path:
+def claim(
+    brief: Brief, path: pathlib.Path, root: pathlib.Path, me: str, sync: bool
+) -> pathlib.Path:
     """Move the brief to in-progress for `me`; a brief `me` already holds there is left as it is."""
-    held = find_brief(brief.id, root)
-    if held is not None and brief.status == IN_PROGRESS and brief.fields.get("assignee") == me:
-        return held
+    if brief.status == IN_PROGRESS and brief.fields.get("assignee") == me:
+        return path
     moved = move_brief(brief.id, IN_PROGRESS, root, assignee=me, log="started")
+    note_choice(root, "pick", brief.id)
     if sync:
-        sync_commit(f"brief({brief.id}): → {IN_PROGRESS}", root, ids=[moved.stem])
+        message = f"brief({brief.id}): → {IN_PROGRESS}"
+        warn_if_deferred(sync_commit(message, root, ids=[moved.stem]), "fan_out")
     return moved
 
 
-def outcome(brief_id_: str, root: pathlib.Path, me: str, done: set[str], sync: bool) -> Outcome:
-    path = find_brief(brief_id_, root) if BRIEF_ID.fullmatch(brief_id_) else None
+def outcome(wanted: str, root: pathlib.Path, me: str, done: set[str], sync: bool) -> Outcome:
+    path = find_brief(wanted, root) if BRIEF_ID.fullmatch(wanted) else None
     if path is None:
-        return Hold(brief_id_, "no such brief")
+        return Hold(wanted, "no such brief")
     brief = frontmatter_brief(path)
     if reason := hold_reason(brief, me, done):
-        return Hold(brief_id_, reason)
+        return Hold(wanted, reason)
     try:
-        return Dispatch(brief_id_, claim(brief, root, me, sync))
-    except ValueError as error:
-        return Hold(brief_id_, str(error))
+        return Dispatch(wanted, claim(brief, path, root, me, sync))
+    except (ValueError, RuntimeError) as error:
+        return Hold(wanted, str(error))
 
 
 def plan(ids: Sequence[str], root: pathlib.Path, session: str, sync: bool = True) -> list[Outcome]:
@@ -127,4 +131,4 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main())  # pragma: no cover

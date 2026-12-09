@@ -3,6 +3,8 @@
 import fan_out
 import pytest
 from deps import fm
+from git_sync import SyncResult
+from picks import PickLog
 
 from tests.queue_helpers import make_queue
 
@@ -73,7 +75,9 @@ def test_an_unknown_or_malformed_id_is_held(tmp_path):
 
 
 def test_the_report_carries_no_brief_body(tmp_path, capsys):
-    root = make_queue(tmp_path, {"a": {"body": "## Goal\n\nSECRET-BODY-TEXT\n"}, "b": {"autonomy": "needs-input"}})
+    root = make_queue(
+        tmp_path, {"a": {"body": "## Goal\n\nSECRET-BODY-TEXT\n"}, "b": {"autonomy": "needs-input"}}
+    )
     assert fan_out.main(["a", "b", "--root", str(root), "--session", SESSION, "--no-sync"]) == 0
     out = capsys.readouterr().out
     assert "SECRET-BODY-TEXT" not in out
@@ -86,3 +90,45 @@ def test_without_a_session_nothing_is_claimed(tmp_path, monkeypatch, capsys):
     root = make_queue(tmp_path, {"a": {}})
     assert fan_out.main(["a", "--root", str(root), "--no-sync"]) == 2
     assert (root / "ready" / "a.md").exists()
+
+
+def test_a_claim_is_recorded_as_a_pick_like_a_transition_move(tmp_path):
+    root = make_queue(tmp_path, {"a": {}})
+    planned(root, "a")
+    assert [(c.kind, c.brief_id) for c in PickLog(root).choices()] == [("pick", "a")]
+
+
+@pytest.mark.parametrize(
+    "error", [ValueError("claimed by another actor"), RuntimeError("lock timed out")]
+)
+def test_a_claim_that_fails_holds_that_brief_and_still_reports_the_others(
+    tmp_path, monkeypatch, error
+):
+    root = make_queue(tmp_path, {"a": {}, "b": {}})
+    real_move = fan_out.move_brief
+
+    def move(brief_id, *args, **kwargs):
+        if brief_id == "a":
+            raise error
+        return real_move(brief_id, *args, **kwargs)
+
+    monkeypatch.setattr(fan_out, "move_brief", move)
+    held, claimed = planned(root, "a", "b")
+    assert isinstance(held, fan_out.Hold) and str(error) in held.reason
+    assert isinstance(claimed, fan_out.Dispatch)
+
+
+def test_the_claim_is_committed_under_the_queue_lock_and_a_deferred_commit_is_announced(
+    tmp_path, monkeypatch, capsys
+):
+    root = make_queue(tmp_path, {"a": {}})
+    commits = []
+
+    def deferred(message, root, ids):
+        commits.append((message, ids))
+        return SyncResult.DEFERRED
+
+    monkeypatch.setattr(fan_out, "sync_commit", deferred)
+    fan_out.plan(["a"], root, SESSION)
+    assert commits == [("brief(a): → in-progress", ["a"])]
+    assert "nothing was committed" in capsys.readouterr().err
