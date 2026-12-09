@@ -1,6 +1,8 @@
 import pathlib
 
+import init_queue
 import pytest
+import route_config
 from route_config import Mode, Route, RouteTable, Standing, own_terms, unique_terms
 
 from tests.route_helpers import make_queue, route_block, routing_block
@@ -198,6 +200,111 @@ def test_an_unreadable_tasks_toml_yields_no_routes_with_a_warning(tmp_path, caps
 
     assert RouteTable.from_queue(source).routes == ()
     assert "cannot read" in capsys.readouterr().err
+
+
+def milestoned_queue(tmp_path: pathlib.Path, name: str, ids: tuple[str, ...]) -> pathlib.Path:
+    """A queue whose project file lists `ids` as its milestones."""
+    docs = tmp_path / name / "docs"
+    docs.mkdir(parents=True)
+    (docs / "milestones.toml").write_text("".join(f"[milestone.{i}]\ntitle = '{i}'\n" for i in ids))
+    return init_queue.init_queue(
+        tmp_path / name / ".tasks", name=name, milestones="docs/milestones.toml"
+    )
+
+
+def test_a_milestone_the_target_queue_lists_is_kept(tmp_path, capsys):
+    target = milestoned_queue(tmp_path, "checkout", ("m1", "m2"))
+
+    route = table_of(tmp_path, route_block("checkout", target, milestone="m2")).routes[0]
+
+    assert route.milestone == "m2"
+    assert capsys.readouterr().err == ""
+
+
+def test_a_milestone_the_target_queue_does_not_list_is_dropped_with_a_warning(tmp_path, capsys):
+    target = milestoned_queue(tmp_path, "checkout", ("m1",))
+
+    route = table_of(tmp_path, route_block("checkout", target, milestone="parallel")).routes[0]
+
+    assert route.milestone == ""
+    assert "milestone 'parallel' is not in the milestones file" in capsys.readouterr().err
+
+
+def test_a_milestone_is_kept_when_the_target_queue_declares_no_milestones(tmp_path):
+    target = make_queue(tmp_path, "checkout")
+
+    route = table_of(tmp_path, route_block("checkout", target, milestone="m1")).routes[0]
+
+    assert route.milestone == "m1"
+
+
+def test_a_milestone_is_kept_when_the_target_milestones_file_cannot_be_read(tmp_path):
+    target = milestoned_queue(tmp_path, "checkout", ("m1",))
+    (tmp_path / "checkout" / "docs" / "milestones.toml").write_text("not = [valid")
+
+    route = table_of(tmp_path, route_block("checkout", target, milestone="m9")).routes[0]
+
+    assert route.milestone == "m9"
+
+
+@pytest.mark.parametrize("error", [OSError("unreadable"), ValueError("bad value")])
+def test_a_milestone_is_kept_when_reading_the_target_milestones_raises_os_or_value_error(
+    tmp_path, monkeypatch, error
+):
+    target = make_queue(tmp_path, "checkout")
+
+    def unreadable(_queue):
+        raise error
+
+    monkeypatch.setattr(route_config, "milestone_titles", unreadable)
+
+    route = table_of(tmp_path, route_block("checkout", target, milestone="m1")).routes[0]
+
+    assert route.milestone == "m1"
+
+
+def test_commands_expand_a_home_relative_word_and_run_from_land_dir(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    target = make_queue(tmp_path, "checkout")
+
+    route = table_of(
+        tmp_path,
+        route_block("checkout", target, land="~/bin/land --now", gate="~/bin/gate", land_dir=".."),
+    ).routes[0]
+
+    assert route.land == (f"{tmp_path}/bin/land", "--now")
+    assert route.gate == (f"{tmp_path}/bin/gate",)
+    assert route.step_dir == target / ".."
+
+
+def test_commands_run_in_the_queue_unless_land_dir_says_otherwise(tmp_path):
+    target = make_queue(tmp_path, "checkout")
+
+    assert table_of(tmp_path, route_block("checkout", target)).routes[0].step_dir == target
+
+
+def test_unrouted_titles_match_a_title_by_regex(tmp_path):
+    target = make_queue(tmp_path, "checkout")
+
+    table = table_of(
+        tmp_path,
+        routing_block(unrouted_titles=[r"^PR [\\w.-]+#\\d+: "]),
+        route_block("checkout", target),
+    )
+
+    assert table.routing.leaves("PR repo#12: fix the thing")
+    assert not table.routing.leaves("Fix the PR repo#12 thing")
+
+
+def test_no_unrouted_titles_leaves_every_brief_routable(tmp_path):
+    assert not table_of(tmp_path).routing.leaves("PR repo#12: fix the thing")
+
+
+def test_an_unrouted_title_that_is_not_a_regex_ignores_routing_with_a_warning(tmp_path, capsys):
+    table = table_of(tmp_path, routing_block(unrouted_titles=["(oops"]))
+
+    assert table.routing.unrouted_titles == ()
+    assert "ignoring [routing]" in capsys.readouterr().err
 
 
 def test_parked_and_held_routes_take_no_briefs(tmp_path):

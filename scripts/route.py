@@ -9,23 +9,32 @@ route.py: route a queue's briefs into the project queues its tasks.toml declares
   route.py settle                           replace landed briefs with pointers
   route.py land                             publish copies that have not landed, then settle
   route.py tick [--no-judge]                settle, plan, apply, judge, land: the scheduled run
+  route.py which NAME [--text T] [--dest-root D]
+                                            the project queue a session's work files into
+  route.py link-session SLUG [--session S] [--queue Q] [--fold-to F]
+                                            make SLUG a project owned by one session
+  route.py end-session [--session S]        fold every project the session owns back into this queue
 
-Routes and the optional judge are declared in tasks.toml; see route_config.py.
+Routes and the optional judge are declared in tasks.toml; see route_config.py. A session project is
+a route with lifecycle = "session"; the commands that name a session also work from its own queue.
 """
 
 import argparse
 import datetime
 import json
+import os
 import pathlib
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
-from _paths import require_queue, resolve_root
+from _paths import SESSION_ENV, require_queue, resolve_root
 from route_apply import APPLY_ERRORS, apply, apply_each, land_routes, settle, settle_quietly
+from route_home import resolve
 from route_judge import judge
 from route_plan import Plan, plan
 from route_recall import recall
+from route_session import end_session, link_session, parent_desk
 from route_state import GENERIC, Desk, Refused, RouteNotCommitted
 from transition import find_brief
 from triage_brief import InboxBrief
@@ -122,6 +131,23 @@ def run_tick(desk: Desk, args: argparse.Namespace) -> int:
     return 0
 
 
+def run_which(desk: Desk, args: argparse.Namespace) -> int:
+    text = sys.stdin.read() if args.text == "-" else args.text
+    print_json(resolve(desk, args.name, text, args.session, args.dest_root).to_json())
+    return 0
+
+
+def run_link_session(desk: Desk, args: argparse.Namespace) -> int:
+    print(link_session(desk, args.slug, args.session, args.queue, args.fold_to))
+    return 0
+
+
+def run_end_session(desk: Desk, args: argparse.Namespace) -> int:
+    for project in end_session(desk, args.session):
+        print(f"folded {project}")
+    return 0
+
+
 HANDLERS: dict[str, Handler] = {
     "plan": show_plan,
     "apply": run_apply,
@@ -130,7 +156,13 @@ HANDLERS: dict[str, Handler] = {
     "settle": run_settle,
     "land": run_land,
     "tick": run_tick,
+    "which": run_which,
+    "link-session": run_link_session,
+    "end-session": run_end_session,
 }
+SESSION_COMMANDS = frozenset(
+    {"which", "link-session", "end-session"}
+)  # these act on the queue a session folds into
 
 
 def parser() -> argparse.ArgumentParser:
@@ -150,12 +182,25 @@ def parser() -> argparse.ArgumentParser:
     sub.add_parser("settle")
     sub.add_parser("land")
     sub.add_parser("tick").add_argument("--no-judge", action="store_true")
+    which = sub.add_parser("which")
+    which.add_argument("name", help="the session's name")
+    which.add_argument("--text", default="", help="the open items' text; '-' reads stdin")
+    which.add_argument(
+        "--dest-root", type=pathlib.Path, help="a worktree of the repository holding the queue"
+    )
+    link = sub.add_parser("link-session")
+    link.add_argument("slug")
+    link.add_argument("--queue", type=pathlib.Path)
+    link.add_argument("--fold-to", type=pathlib.Path)
+    for session_command in (which, link, sub.add_parser("end-session")):
+        session_command.add_argument("--session", default=os.environ.get(SESSION_ENV, ""))
     return ap
 
 
 def main(argv: Sequence[str] | None = None, root: pathlib.Path | None = None) -> int:
     args = parser().parse_args(argv)
-    desk = Desk.of(require_queue(root or resolve_root()))
+    queue = require_queue(root or resolve_root())
+    desk = parent_desk(queue) if args.cmd in SESSION_COMMANDS else Desk.of(queue)
     try:
         return HANDLERS[args.cmd](desk, args)
     except FAILURES as err:

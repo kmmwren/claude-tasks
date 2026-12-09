@@ -30,9 +30,10 @@ def candidates(root: pathlib.Path) -> list[InboxBrief]:
 
 
 def routable(desk: Desk) -> list[InboxBrief]:
-    """A brief whose copy has not landed stays in place but is never routed twice."""
+    """A brief whose copy has not landed stays in place but is never routed twice, and one whose title the routing config leaves is never routed."""
     flying = {r.id for r in desk.ledger.pending()}
-    return [c for c in candidates(desk.root) if c.id not in flying]
+    routing = desk.table.routing
+    return [c for c in candidates(desk.root) if c.id not in flying and not routing.leaves(c.title)]
 
 
 @dataclasses.dataclass(frozen=True)

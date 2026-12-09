@@ -1,5 +1,7 @@
 import dataclasses
 import pathlib
+import shutil
+import subprocess
 import sys
 
 import git_sync
@@ -17,6 +19,7 @@ from route_deliver import (
     refresh,
     relative_to,
     tagged,
+    untracked,
 )
 from route_state import Refused, RouteRow
 from triage_brief import InboxBrief
@@ -232,6 +235,229 @@ def test_a_failing_gate_stops_the_landing_and_says_so(tmp_path, capsys):
 
     assert steps_run(tmp_path) == ["refresh", "gate"]
     assert "route: shop gate failed" in capsys.readouterr().err
+
+
+def names_copies(*names: str, prefix: str = "ready") -> tuple[str, ...]:
+    """A gate that fails, naming each of `names` still under `prefix/`, and passes once none is left."""
+    return python_step(
+        "import os, sys\n"
+        f"left = [n for n in {list(names)!r} if os.path.exists('{prefix}/' + n)]\n"
+        f"[print('rejected {prefix}/' + n) for n in left]\n"
+        "sys.exit(1 if left else 0)"
+    )
+
+
+def copies_in(queue: pathlib.Path, *names: str) -> list[pathlib.Path]:
+    (queue / "ready").mkdir(parents=True, exist_ok=True)
+    found = [queue / "ready" / name for name in names]
+    for path in found:
+        path.write_text("copy\n")
+    return found
+
+
+def test_a_gate_naming_an_uncommitted_copy_removes_it_and_the_rest_land(tmp_path, capsys):
+    kept, culled = copies_in(tmp_path, "a.md", "b.md")
+    route = route_to(
+        tmp_path,
+        mode=Mode.HOST,
+        refresh=appends("refresh"),
+        gate=names_copies("b.md"),
+        land=appends("land"),
+    )
+
+    assert Host(route).publish([kept, culled], "m") is True
+
+    assert kept.exists() and not culled.exists()
+    assert steps_run(tmp_path) == ["refresh", "refresh", "land"]
+    assert "gate rejected b" in capsys.readouterr().err
+
+
+def test_a_gate_naming_a_copy_by_a_path_to_it_from_land_dir_removes_it(tmp_path):
+    queue = tmp_path / "q"
+    (copy,) = copies_in(queue, "b.md")
+    route = route_to(
+        queue,
+        mode=Mode.HOST,
+        gate=names_copies("b.md", prefix="q/ready"),
+        land=appends("land"),
+        land_dir="..",
+    )
+
+    assert Host(route).publish([copy], "m") is False
+
+    assert not copy.exists()
+    assert not (tmp_path / "steps.log").exists()
+
+
+def test_a_gate_naming_no_copy_stops_the_landing_and_keeps_every_copy(tmp_path):
+    copies = copies_in(tmp_path, "a.md")
+    route = route_to(tmp_path, mode=Mode.HOST, gate=appends("gate", 1), land=appends("land"))
+
+    assert Host(route).publish(copies, "m") is False
+
+    assert copies[0].exists()
+    assert steps_run(tmp_path) == ["gate"]
+
+
+def test_a_gate_that_rejects_every_copy_lands_nothing_and_does_not_say_the_rest_land(
+    tmp_path, capsys
+):
+    copies = copies_in(tmp_path, "a.md", "b.md")
+    route = route_to(
+        tmp_path, mode=Mode.HOST, gate=names_copies("a.md", "b.md"), land=appends("land")
+    )
+
+    assert Host(route).publish(copies, "m") is False
+
+    assert not any(c.exists() for c in copies)
+    assert steps_run(tmp_path) == []
+    err = capsys.readouterr().err
+    assert "gate rejected a" in err and "the rest land" not in err
+
+
+def test_a_gate_that_names_copies_but_fails_for_another_reason_keeps_them_and_reports_it(
+    tmp_path, capsys
+):
+    copies = copies_in(tmp_path, "a.md", "b.md")
+    gate = python_step(
+        "import sys\n"
+        "print('checked ready/a.md ok'); print('checked ready/b.md ok')\n"
+        "print('broken link in docs/index.md'); sys.exit(1)"
+    )
+    route = route_to(tmp_path, mode=Mode.HOST, gate=gate, land=appends("land"))
+
+    assert Host(route).publish(copies, "m") is False
+
+    assert all(c.read_text() == "copy\n" for c in copies)
+    assert steps_run(tmp_path) == []
+    err = capsys.readouterr().err
+    assert "gate failed" in err and "broken link in docs/index.md" in err
+    assert "the rest land" not in err
+
+
+def test_a_git_error_in_the_queues_repository_leaves_every_copy_uncullable(tmp_path, capsys):
+    (copy,) = copies_in(tmp_path, "a.md")
+    git(tmp_path, "init", "-q")
+    (tmp_path / ".git" / "index").write_text("not an index")
+    route = route_to(tmp_path, mode=Mode.HOST, gate=names_copies("a.md"), land=appends("land"))
+
+    assert untracked(tmp_path, [copy]) == []
+    assert Host(route).publish([copy], "m") is False
+
+    assert copy.exists()
+    assert "gate failed" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [OSError("git gone"), subprocess.TimeoutExpired("git", 1)],
+    ids=["oserror", "timeout"],
+)
+def test_a_git_that_cannot_list_files_leaves_every_copy_uncullable(tmp_path, monkeypatch, failure):
+    (copy,) = copies_in(tmp_path, "a.md")
+    git(tmp_path, "init", "-q")
+    real_run = subprocess.run
+
+    def run(argv, *args, **kwargs):
+        if "ls-files" in argv:
+            raise failure
+        return real_run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run)
+
+    assert untracked(tmp_path, [copy]) == []
+
+
+def test_a_refresh_that_fails_after_a_copy_is_set_aside_restores_it_and_lands_nothing(
+    tmp_path, capsys
+):
+    kept, culled = copies_in(tmp_path, "a.md", "b.md")
+    needs_b = python_step(
+        "import os, sys\nprint('b.md is gone')\nsys.exit(0 if os.path.exists('ready/b.md') else 1)"
+    )
+    route = route_to(
+        tmp_path, mode=Mode.HOST, refresh=needs_b, gate=names_copies("b.md"), land=appends("land")
+    )
+
+    assert Host(route).publish([kept, culled], "m") is False
+
+    assert kept.read_text() == culled.read_text() == "copy\n"
+    assert steps_run(tmp_path) == []
+    assert "route: shop refresh failed: b.md is gone" in capsys.readouterr().err
+
+
+def test_a_copy_that_cannot_be_set_aside_leaves_the_others_restored_and_the_gate_reported(
+    tmp_path, monkeypatch, capsys
+):
+    first, second = copies_in(tmp_path, "a.md", "b.md")
+    moved = shutil.move
+    calls: list[str] = []
+
+    def move(src, dst):
+        calls.append(str(src))
+        if len(calls) == 2:
+            raise OSError("disk full")
+        return moved(src, dst)
+
+    monkeypatch.setattr(shutil, "move", move)
+    route = route_to(
+        tmp_path, mode=Mode.HOST, gate=names_copies("a.md", "b.md"), land=appends("land")
+    )
+
+    assert Host(route).publish([first, second], "m") is False
+
+    assert first.read_text() == second.read_text() == "copy\n"
+    assert steps_run(tmp_path) == []
+    err = capsys.readouterr().err
+    assert "route: shop gate failed" in err and "gate rejected" not in err
+
+
+@pytest.mark.parametrize("step", ["refresh", "land"])
+def test_a_refresh_or_land_step_that_fails_is_reported_by_name_and_stops_the_rest(
+    tmp_path, capsys, step
+):
+    steps = {
+        "refresh": appends("refresh"),
+        "gate": appends("gate"),
+        "land": appends("land"),
+        step: python_step(f"import sys; print('{step} broke'); sys.exit(2)"),
+    }
+    route = route_to(tmp_path, mode=Mode.HOST, **steps)
+
+    assert Host(route).publish([tmp_path / "b.md"], "m") is False
+
+    assert steps_run(tmp_path) == {"refresh": [], "land": ["refresh", "gate"]}[step]
+    assert f"route: shop {step} failed: {step} broke" in capsys.readouterr().err
+
+
+def test_a_queue_in_no_repository_has_every_path_uncommitted(tmp_path):
+    (copy,) = copies_in(tmp_path, "a.md")
+
+    assert untracked(tmp_path, [copy]) == [copy]
+
+
+def test_a_copy_git_already_tracks_is_never_removed_by_the_gate(tmp_path):
+    (tracked,) = copies_in(tmp_path, "a.md")
+    git(tmp_path, "init", "-q")
+    git(tmp_path, "add", "ready/a.md")
+    git(tmp_path, "-c", "user.email=t@t.t", "-c", "user.name=t", "commit", "-qm", "seed")
+    route = route_to(tmp_path, mode=Mode.HOST, gate=names_copies("a.md"), land=appends("land"))
+
+    assert Host(route).publish([tracked], "m") is False
+
+    assert tracked.exists()
+    assert steps_run(tmp_path) == []
+
+
+def test_steps_run_from_land_dir_with_the_queue_below_it(tmp_path):
+    queue = tmp_path / "q"
+    queue.mkdir()
+    where = python_step("import os; open('where.txt', 'w').write(os.getcwd())")
+    route = route_to(queue, mode=Mode.HOST, land=where, land_dir="..")
+
+    assert Host(route).publish([], "m") is True
+
+    assert (tmp_path / "where.txt").read_text() == str(tmp_path.resolve())
 
 
 def test_a_host_route_with_no_land_command_lands_the_host_queue(tmp_path, monkeypatch):

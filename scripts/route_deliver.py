@@ -4,7 +4,9 @@ route_deliver.py: put a routed brief's copy into its project's queue and get it 
 A `direct` route commits and pushes the copy as soon as it is written. A `host` route leaves the copy
 on disk and publishes it from `land`, running the route's `refresh` and `gate` commands first and its
 `land` command after (host_land when it names none), because a host repo may need generated files
-rebuilt or checks passed before anything reaches its branch.
+rebuilt or checks passed before anything reaches its branch. The commands run in the route's
+`land_dir`; a gate that names an uncommitted copy has it removed when the gate then passes without
+it, so the rest still land.
 """
 
 import abc
@@ -13,13 +15,16 @@ import datetime
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
-from collections.abc import Sequence
+import tempfile
+from collections.abc import Mapping, Sequence
 
 import git_sync
 import host_land
 from _paths import TASK_DIRS, warn
+from _queue_scope import toplevel
 from route_config import PREFIX, Mode, Route
 from route_state import Refused, RouteRow
 from triage_brief import InboxBrief
@@ -159,10 +164,10 @@ class Copy:
 
 @dataclasses.dataclass(frozen=True)
 class StepResult:
-    """One command a route runs in its queue."""
+    """One command a route runs, with everything it printed."""
 
     ok: bool
-    tail: str
+    output: str
 
     @classmethod
     def of(cls, argv: Sequence[str], cwd: pathlib.Path) -> "StepResult":
@@ -172,8 +177,65 @@ class StepResult:
             )
         except (OSError, subprocess.TimeoutExpired) as err:
             return cls(False, f"{type(err).__name__}: {err}")
-        tail = (done.stdout + done.stderr).strip().splitlines()[-5:]
-        return cls(done.returncode == 0, "\n".join(tail))
+        return cls(done.returncode == 0, f"{done.stdout}\n{done.stderr}".strip())
+
+    @property
+    def tail(self) -> str:
+        return "\n".join(self.output.splitlines()[-5:])
+
+    def naming(self, copy: pathlib.Path) -> str | None:
+        """The output line that names `copy` by its filename, a path to it included, if any."""
+        pattern = re.compile(rf"(?<![\w.-]){re.escape(copy.name)}(?![\w-])")
+        return next(
+            (line.strip() for line in self.output.splitlines() if pattern.search(line)), None
+        )
+
+
+def untracked(queue: pathlib.Path, paths: Sequence[pathlib.Path]) -> list[pathlib.Path]:
+    """The paths git has never seen, which are all of them when `queue` is in no repository: only these may be culled.
+
+    A git failure inside a repository leaves nothing cullable, since a copy may be tracked.
+    """
+    try:
+        if toplevel(queue) is None:
+            return list(paths)
+        done = subprocess.run(
+            ["git", "-C", str(queue), "ls-files", "--others", "--exclude-standard"],
+            capture_output=True,
+            text=True,
+            timeout=STEP_TIMEOUT_S,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    if done.returncode != 0:
+        return []
+    listed = set(done.stdout.splitlines())
+    return [p for p in paths if os.path.relpath(p, queue) in listed]
+
+
+class SetAside:
+    """Copies moved out of the queue while the gate reruns; they come back unless the gate then passes."""
+
+    def __init__(self) -> None:
+        self._dir = pathlib.Path(tempfile.mkdtemp(prefix="route-aside-"))
+        self._held: dict[pathlib.Path, pathlib.Path] = {}
+        self.lines: dict[pathlib.Path, str] = {}
+
+    def take(self, named: Mapping[pathlib.Path, str]) -> None:
+        for copy, line in named.items():
+            held = self._dir / str(len(self._held))
+            shutil.move(copy, held)
+            self._held[copy] = held
+            self.lines[copy] = line
+
+    def restore(self) -> None:
+        for copy, held in self._held.items():
+            if held.exists():
+                shutil.move(held, copy)
+        self._held.clear()
+
+    def discard(self) -> None:
+        shutil.rmtree(self._dir, ignore_errors=True)
 
 
 class Delivery(abc.ABC):
@@ -208,18 +270,74 @@ class Host(Delivery):
     def publish(self, paths: Sequence[pathlib.Path], message: str) -> bool:
         """Refresh, gate, then land; a step that fails stops the rest and is reported."""
         route = self.route
-        for name, argv in (("refresh", route.refresh), ("gate", route.gate)):
-            if argv and not self._passes(name, argv):
-                return False
+        kept = self._gated(paths)
+        if kept is None or (paths and not kept):
+            return False
         if route.land:
             return self._passes("land", route.land)
         return host_land.land_host_queue(route.queue, message)
 
+    def _gated(self, paths: Sequence[pathlib.Path]) -> list[pathlib.Path] | None:
+        """The copies left once refresh and gate have passed, None when a step failed.
+
+        A copy the gate's output names, and git has never seen, is set aside and refresh and gate
+        rerun without it. It is removed (its source stays, so a later land re-makes it) only if that
+        rerun passes; otherwise it is restored and the gate's own failure is reported.
+        """
+        route, live = self.route, list(paths)
+        cullable = untracked(route.queue, live) if route.gate else []
+        aside = SetAside()
+        try:
+            return self._rerun_without(live, cullable, aside)
+        finally:
+            aside.discard()
+
+    def _rerun_without(
+        self, live: list[pathlib.Path], cullable: Sequence[pathlib.Path], aside: SetAside
+    ) -> list[pathlib.Path] | None:
+        route = self.route
+        while True:
+            if route.refresh and not self._passes("refresh", route.refresh):
+                aside.restore()
+                return None
+            if not route.gate:
+                return live
+            run = StepResult.of(route.gate, route.step_dir)
+            if run.ok:
+                self._announce_culled(aside, live)
+                return live
+            named = {p: line for p in cullable if p in live and (line := run.naming(p))}
+            if not named or not self._set_aside(named, aside):
+                aside.restore()
+                self._report("gate", run)
+                return None
+            live = [p for p in live if p not in named]
+
+    @staticmethod
+    def _set_aside(named: Mapping[pathlib.Path, str], aside: SetAside) -> bool:
+        try:
+            aside.take(named)
+        except OSError:
+            return False
+        return True
+
+    def _announce_culled(self, aside: SetAside, live: Sequence[pathlib.Path]) -> None:
+        rest = " and the rest land" if live else ""
+        for copy, line in aside.lines.items():
+            print(
+                f"route: {self.route.project} gate rejected {copy.stem}; it stays in its source "
+                f"queue{rest}: {line}",
+                file=sys.stderr,
+            )
+
     def _passes(self, name: str, argv: Sequence[str]) -> bool:
-        run = StepResult.of(argv, self.route.queue)
+        run = StepResult.of(argv, self.route.step_dir)
         if not run.ok:
-            print(f"route: {self.route.project} {name} failed: {run.tail}", file=sys.stderr)
+            self._report(name, run)
         return run.ok
+
+    def _report(self, name: str, run: StepResult) -> None:
+        print(f"route: {self.route.project} {name} failed: {run.tail}", file=sys.stderr)
 
 
 def delivery_for(route: Route) -> Delivery:

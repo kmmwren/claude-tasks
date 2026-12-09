@@ -63,6 +63,19 @@ def test_a_brief_about_the_shared_terms_stays_and_is_listed(tmp_path):
     assert result.moves == () and result.ambiguous == ()
 
 
+def test_a_brief_whose_title_the_routing_config_leaves_is_never_planned_or_applied(tmp_path):
+    d = desk(
+        tmp_path,
+        CHECKOUT,
+        routing=routing_block(unrouted_titles=[r"^PR [\\w.-]+#\\d+: "]),
+    )
+    write_brief(d.root, "pr-cart", title="PR shop#12: Fix the cart-api")
+    write_brief(d.root, "fix-cart", title="Fix the cart-api")
+
+    assert ids(plan(d).moves) == ["fix-cart"]
+    assert [c.id for c in routable(d)] == ["fix-cart"]
+
+
 def test_a_brief_judged_at_its_current_content_is_left_out(tmp_path):
     d = desk(tmp_path, CHECKOUT)
     path = write_brief(d.root, "fix-cart", title="Fix the cart-api")
