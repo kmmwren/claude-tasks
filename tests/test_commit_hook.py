@@ -2,11 +2,13 @@
 
 import os
 import pathlib
+import re
 import shutil
 
 import git_sync
 import hooks_path
 import pytest
+from _paths import TASK_DIRS
 from brief_growth import MAX_BRIEF_BYTES
 
 from tests.test_done_guard import OPEN, TICKED, brief, question, seed, with_frontmatter
@@ -231,3 +233,10 @@ def test_a_hand_commit_of_an_inbox_brief_over_the_size_cap_is_refused(tmp_path):
     assert result.returncode != 0
     assert "inbox/bloated.md" in result.stderr
     assert "brief cap" in result.stderr
+
+
+def test_the_hook_watches_exactly_the_queue_folders():
+    hook = (hooks_path.HOOKS_DIR / hooks_path.HOOK_NAME).read_text()
+    [listed] = re.findall(r"--diff-filter=AMR -- ((?:[\w-]+/ )+)2>", hook)
+
+    assert tuple(f.rstrip("/") for f in listed.split()) == TASK_DIRS

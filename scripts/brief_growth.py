@@ -1,7 +1,8 @@
 """brief_growth.py: refuse a commit that grows a brief past what a resuming session can afford to read.
 
 A brief holds current state and git holds its history, so a brief over a limit is compacted, never committed
-bigger. Only growth is refused: a brief already over a limit may always shrink or move. Stdlib only.
+bigger. Only growth is refused: a brief already over a limit may always shrink, and may take a move's few bytes.
+Stdlib only.
 """
 
 import pathlib
@@ -12,8 +13,12 @@ from dataclasses import dataclass
 
 from _paths import TASK_DIRS
 
-# assumed: a resuming session reads its briefs whole; past this a few of them fill the context before any work starts.
+# INFERRED from the queue (5745 briefs: median 1707 B, p90 3253 B, 20 over 16 KB): 16 KB is ~10x the median, so
+# the cap catches only outliers while a session that reads its briefs whole stays affordable.
 MAX_BRIEF_BYTES = 16 * 1024
+# A move or claim rewrites frontmatter and appends one log line (~26 B measured); a close adds its basis. 512 B
+# lets an already-over-cap brief take one such commit; larger growth is still refused.
+OVER_CAP_SLACK = 512
 HANDOFF_HEADING = re.compile(r"^## Handoff\b", re.MULTILINE)
 COMPACT = "git keeps the history, so cite the sha instead of pasting it"
 
@@ -22,6 +27,7 @@ class GrowthRule(ABC):
     """One measure of a brief that a commit may not push past its limit."""
 
     limit: int
+    slack: int = 0  # growth a brief already past `limit` may still take in one commit
 
     @abstractmethod
     def measure(self, text: str) -> int: ...
@@ -30,13 +36,14 @@ class GrowthRule(ABC):
     def explain(self, rel: str, now: int) -> str: ...
 
     def refusal(self, rel: str, before: str, after: str) -> str | None:
-        now = self.measure(after)
-        grew_past = now > self.limit and now > self.measure(before)
-        return self.explain(rel, now) if grew_past else None
+        was, now = self.measure(before), self.measure(after)
+        ceiling = was + self.slack if was > self.limit else self.limit
+        return self.explain(rel, now) if now > ceiling else None
 
 
 class SizeCap(GrowthRule):
     limit = MAX_BRIEF_BYTES
+    slack = OVER_CAP_SLACK
 
     def measure(self, text: str) -> int:
         return len(text.encode())
@@ -84,6 +91,18 @@ class Staged:
         return self.rel.endswith(".md") and self.rel.count("/") == 1
 
 
+@dataclass(frozen=True)
+class Refusal:
+    """Why a staged brief may not be committed as it stands."""
+
+    staged: Staged
+    message: str
+
+    @property
+    def brief_id(self) -> str:
+        return pathlib.PurePath(self.staged.rel).stem
+
+
 class BriefGrowth:
     """The staged briefs a commit would grow past a rule's limit."""
 
@@ -117,12 +136,17 @@ class BriefGrowth:
         shown = self._git("show", spec)
         return shown.stdout if shown.returncode == 0 else ""
 
+    def staged_growth(self) -> list[Refusal]:
+        """One refusal per rule each staged brief breaks; HEAD's copy is the baseline, so shrinking always passes."""
+        found = []
+        for staged in self._staged():
+            before, after = self._text(f"HEAD:{staged.source}"), self._text(f":{staged.rel}")
+            found += [
+                Refusal(staged, m)
+                for r in self.rules
+                if (m := r.refusal(staged.rel, before, after))
+            ]
+        return found
+
     def staged_refusals(self) -> list[str]:
-        """One message per rule each staged brief breaks; HEAD's copy is the baseline, so shrinking always passes."""
-        pairs = (
-            (s.rel, self._text(f"HEAD:{s.source}"), self._text(f":{s.rel}")) for s in self._staged()
-        )
-        found = (
-            rule.refusal(rel, before, after) for rel, before, after in pairs for rule in self.rules
-        )
-        return [message for message in found if message]
+        return [refusal.message for refusal in self.staged_growth()]

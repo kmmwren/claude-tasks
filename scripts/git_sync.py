@@ -33,6 +33,7 @@ from _paths import is_brief, resolve_root, warn  # noqa: E402
 from _push_state import PushState  # noqa: E402
 from _queue_scope import elsewhere_warnings, pending_count, pending_line  # noqa: E402
 from _tree_state import TreeState  # noqa: E402
+from brief_growth import BriefGrowth  # noqa: E402
 from done_guard import DoneBackstop, scope_of  # noqa: E402
 from hooks_path import ensure as ensure_hooks_path  # noqa: E402
 from host_land import land_host_queue  # noqa: E402
@@ -652,8 +653,17 @@ def _commit_locked(
     _stage_named_briefs(root, ids, refused)
     if live := _live_paths(root, paths):
         _git(root, "add", "--all", "--", *live, *refused)
+    _unstage_overgrown(root)
     # Tolerate "nothing to commit": a concurrent holder may have already swept us in.
     _git(root, "commit", "-q", "-m", message, capture_output=True, text=True)
+
+
+def _unstage_overgrown(root: pathlib.Path) -> None:
+    """Hold back each staged brief the pre-commit hook would refuse, so one bloated brief cannot sink the rest."""
+    for refusal in BriefGrowth(root).staged_growth():
+        print(f"  (WARNING: {refusal.message} Left uncommitted; the other briefs still sync.)")
+        # By id, so a move's source folder is restored too even when git read the move as a delete plus an add.
+        _git(root, "reset", "-q", "--", _brief_pathspec(refusal.brief_id))
 
 
 class SyncResult(enum.Enum):

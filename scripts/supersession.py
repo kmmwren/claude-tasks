@@ -14,7 +14,8 @@ SUPERSEDED_NOTE = re.compile(r"supersed|duplicate|replaced by|folded into", re.I
 # A criterion counts as carried when this share of its significant words appear in the successors.
 CARRY_THRESHOLD = 0.6
 MIN_TOKEN_LEN = 4
-# assumed: enough to recognise a criterion; one that quotes a whole message is never echoed in full.
+# INFERRED, no per-criterion measurement: briefs run median 1707 B and p90 3253 B, so 160 chars names a criterion
+# without echoing one that quotes a whole message.
 LISTED_CHARS = 160
 STOPWORDS = frozenset(
     {

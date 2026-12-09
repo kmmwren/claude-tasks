@@ -1,7 +1,9 @@
 """brief_growth refuses a commit that grows a brief past a limit, and lets every shrink or move of one through."""
 
+import git_sync
 import pre_commit
-from brief_growth import MAX_BRIEF_BYTES, BriefGrowth, Staged
+import transition
+from brief_growth import MAX_BRIEF_BYTES, OVER_CAP_SLACK, BriefGrowth, Staged
 
 from tests.test_done_guard import TICKED, brief, seed
 from tests.test_git_sync import git, make_repo
@@ -100,3 +102,51 @@ def test_pre_commit_main_refuses_a_grown_brief(tmp_path, monkeypatch, capsys):
     assert pre_commit.main() == 1
 
     assert "pre-commit refused: ready/big.md: " in capsys.readouterr().err
+
+
+def test_lets_an_oversized_brief_take_a_real_move(tmp_path):
+    repo = committed(tmp_path, padded("big", MAX_BRIEF_BYTES * 2))
+    before = (repo / "ready" / "big.md").stat().st_size
+
+    transition.move_brief("big", "in-progress", repo, assignee="me", today="2026-12-09")
+    git(repo, "add", "-A")
+
+    assert (repo / "in-progress" / "big.md").stat().st_size > before
+    assert BriefGrowth(repo).staged_refusals() == []
+
+
+def test_refuses_an_oversized_brief_that_grows_by_more_than_the_move_slack(tmp_path):
+    repo = committed(tmp_path, padded("big", MAX_BRIEF_BYTES * 2))
+    grown = padded("big", MAX_BRIEF_BYTES * 2) + "x" * (OVER_CAP_SLACK + 1)
+    stage(repo, "ready/big.md", grown)
+
+    assert BriefGrowth(repo).staged_refusals()
+
+
+def test_sync_lands_the_fine_brief_and_unstages_the_overgrown_one(tmp_path, capsys):
+    repo = make_repo(tmp_path)
+    seed(repo, "ready", "big", TICKED)
+    seed(repo, "ready", "fine", TICKED)
+    (repo / "ready" / "big.md").write_text(padded("big", MAX_BRIEF_BYTES))
+    (repo / "ready" / "fine.md").write_text(brief("fine", TICKED) + "one more line\n")
+
+    git_sync.sync_commit("brief: sync both", root=repo, ids=["big", "fine"])
+
+    assert "one more line" in git(repo, "show", "HEAD:ready/fine.md").stdout
+    assert len(git(repo, "show", "HEAD:ready/big.md").stdout) < MAX_BRIEF_BYTES
+    out = capsys.readouterr().out
+    assert "WARNING" in out and "ready/big.md" in out and "brief cap" in out
+    assert "ready/fine.md" not in out
+
+
+def test_sync_keeps_an_overgrown_moved_brief_at_its_source(tmp_path, capsys):
+    repo = make_repo(tmp_path)
+    seed(repo, "ready", "big", TICKED)
+    git(repo, "mv", "ready/big.md", "done/big.md")
+    (repo / "done" / "big.md").write_text(padded("big", MAX_BRIEF_BYTES, "done"))
+
+    git_sync.sync_commit("brief(big): done", root=repo, ids=["big"])
+
+    files = git(repo, "ls-tree", "-r", "--name-only", "HEAD").stdout.splitlines()
+    assert "ready/big.md" in files and "done/big.md" not in files
+    assert "WARNING" in capsys.readouterr().out
