@@ -3,6 +3,7 @@ import subprocess
 
 import git_sync
 import init_queue
+from route_deliver import copy_body, unlogged
 from route_landing import Landing, web_url
 from route_state import RouteRow
 
@@ -166,3 +167,16 @@ def test_a_git_command_that_times_out_means_not_landed(tmp_path, monkeypatch):
     monkeypatch.setattr(git_sync, "_git", hung)
 
     assert Landing.of(queue) is None
+
+
+def test_a_copy_holds_a_route_only_while_its_content_is_the_one_the_route_settles_on(tmp_path):
+    queue = published_queue(tmp_path)
+    copy, row = routed_copy(queue, body="hello")
+    publish(clone_of(queue), "add b1")
+    landing = Landing.of(queue)
+    assert landing is not None
+    held = copy_body(unlogged(copy.read_text()), "")
+    edited = held + "an edit the upstream does not hold\n"
+
+    assert landing.holds_content(row, held) and landing.holds(row)
+    assert not landing.holds_content(row, edited)

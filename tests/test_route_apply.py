@@ -1,6 +1,7 @@
 import json
 
 import pytest
+import requirements_check
 import route_apply
 from route_apply import (
     ApplyConflict,
@@ -246,11 +247,11 @@ def test_a_pointer_carries_the_requirements_of_the_brief_it_replaces(tmp_path):
     row = RouteRow("b1", "ready/b1.md", "shop", str(target / "ready" / "b1.md"), "2026-12-01")
     landing = Landing(target, "origin/main", "https://example.com/shop")
 
-    text = pointer_text(row, landing, {"requirements": "[R-1, R-2]"})
+    text = pointer_text(row, landing, ["A-R001", "A-R002"])
 
-    assert "requirements: [R-1, R-2]\n" in text
+    assert "requirements: [A-R001, A-R002]\n" in text
     assert "routed-on: 2026-12-01" in text
-    assert "requirements" not in pointer_text(row, landing, {"requirements": "[]"})
+    assert "requirements" not in pointer_text(row, landing, [])
 
 
 def test_a_brief_finished_in_its_source_closes_its_route_without_a_pointer(tmp_path):
@@ -463,7 +464,8 @@ def test_a_source_edited_after_its_copy_is_not_deleted_when_the_stale_copy_lands
     assert "route: b1 was edited after it was copied; re-copied into shop" in (
         capsys.readouterr().err
     )
-    assert events(desk) == [("b1", "copied")]
+    assert events(desk) == [("b1", "copied"), ("b1", "copied")]
+    assert desk.ledger.pending()[0].unpublished
 
 
 def test_the_edit_of_a_recopied_source_is_published_before_the_source_goes(tmp_path):
@@ -485,7 +487,8 @@ def test_a_recopy_that_could_not_be_published_leaves_the_source_and_retries(tmp_
 
     assert land_routes(desk) == []
 
-    assert source.exists() and events(desk) == [("b1", "copied")]
+    assert source.exists() and events(desk) == [("b1", "copied"), ("b1", "copied")]
+    assert desk.ledger.pending()[0].unpublished
 
 
 def test_an_edited_source_whose_copy_the_project_moved_stays_and_warns(tmp_path, capsys):
@@ -521,3 +524,38 @@ def test_a_landing_with_no_copy_to_publish_publishes_nothing(tmp_path):
     row = RouteRow("b1", "ready/b1.md", "shop", str(target / "ready" / "b1.md"), "2026-12-01")
 
     assert route_apply._publish(desk, "shop", [row]) is False
+
+
+def test_a_refreshed_copy_the_delivery_withheld_does_not_settle_the_source(tmp_path):
+    desk, target, source = edited_after_copy(tmp_path)
+    source.write_text(source.read_text() + "see https://files.example.com/spec?token=abc123\n")
+
+    land_routes(desk)
+
+    assert "token=abc123" in source.read_text()
+    assert "token=abc123" not in git(target, "show", "origin/main:ready/b1.md").stdout
+    assert events(desk)[-1] != ("b1", "settled")
+    assert settle(desk) == []
+
+
+def test_a_source_edited_twice_before_landing_is_still_republished(tmp_path):
+    desk, target, source = edited_after_copy(tmp_path)
+    settle(desk)
+    source.write_text(source.read_text().replace("second draft", "third draft"))
+
+    assert land_routes(desk) == ["shop"]
+
+    assert "third draft" in git(target, "show", "origin/main:ready/b1.md").stdout
+    assert events(desk)[-1] == ("b1", "settled") and not source.exists()
+
+
+def test_a_block_list_of_requirements_survives_into_the_pointer(tmp_path):
+    target = published_root_queue(tmp_path)
+    desk = desk_routing_to(tmp_path, target)
+    source = write_brief(desk.root, "b1", body="shop work")
+    listed = "requirements:\n  - A-R001\n  - A-R002\n---\n\n"
+    source.write_text(source.read_text().replace("---\n\n", listed, 1))
+
+    apply(desk, "shop", ["b1"])
+
+    assert requirements_check.routed_claims(desk.root) == [("routed/b1", ["A-R001", "A-R002"])]

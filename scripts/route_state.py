@@ -54,11 +54,12 @@ class RouteRow:
     to: str
     date: str
     event: str = "copied"
-    digest: str = ""
+    digest: str = ""  # the source text the project queue's published branch is to hold
+    materialised: str = ""  # the source text of the copy last written to disk, published or not
 
     @classmethod
     def of(cls, row: dict[str, str]) -> "RouteRow":
-        """Rows written before the source digest was recorded read with none."""
+        """Rows written before the digests were recorded read with none."""
         return cls(
             row["id"],
             row["from"],
@@ -67,6 +68,7 @@ class RouteRow:
             row["date"],
             row.get("event", "copied"),
             row.get("digest", ""),
+            row.get("materialised", ""),
         )
 
     def row(self) -> dict[str, str]:
@@ -78,6 +80,7 @@ class RouteRow:
             "date": self.date,
             "event": self.event,
             "digest": self.digest,
+            "materialised": self.materialised,
         }
 
     @property
@@ -108,9 +111,23 @@ class RouteRow:
         source = InboxBrief.read(self.current(root))
         return source is not None and self.edited(source)
 
+    @property
+    def copy_digest(self) -> str:
+        """The source text the copy on disk was last made from; a row that never re-copied made it from `digest`."""
+        return self.materialised or self.digest
+
+    @property
+    def unpublished(self) -> bool:
+        """True when the copy on disk is of a later source than the one the published branch is known to hold."""
+        return bool(self.digest) and self.copy_digest != self.digest
+
     def recopied(self, source: InboxBrief, today: str) -> "RouteRow":
-        """This route as of `source`, once its edit has reached the project's queue."""
-        return dataclasses.replace(self, date=today, event="copied", digest=source.digest)
+        """This route as of `source` written into the copy; the published digest waits for `published`."""
+        return dataclasses.replace(self, date=today, event="copied", materialised=source.digest)
+
+    def published(self, today: str) -> "RouteRow":
+        """This route once the published branch holds the copy on disk."""
+        return dataclasses.replace(self, date=today, event="copied", digest=self.copy_digest)
 
     def routed_copy(self, text: str) -> bool:
         """True when `text` is the copy this route made: it carries the line the copy gained when it was written."""

@@ -73,6 +73,12 @@ def cited_ids(header: str) -> list[str]:
     return []
 
 
+def cited_in(text: str) -> list[str]:
+    """Ids a brief's `requirements:` field cites; a brief without `---` fences is read whole."""
+    match = _FRONTMATTER.match(text)
+    return cited_ids(match[1] if match else text)
+
+
 def load_briefs(queue: pathlib.Path) -> list[Brief]:
     """Every brief in the lifecycle folders. A brief without `---` fences is read whole."""
     briefs: list[Brief] = []
@@ -80,14 +86,14 @@ def load_briefs(queue: pathlib.Path) -> list[Brief]:
         for path, text in read_briefs(queue / folder):
             match = _FRONTMATTER.match(text)
             fields = fm(text)
-            header, body = (match[1], match[2]) if match else (text, text)
+            body = match[2] if match else text
             section = _CRITERIA_SECTION.search(body)
             marks = _CRITERION.findall(section[1] if section else body)
             briefs.append(
                 Brief(
                     path,
                     folder,
-                    cited_ids(header),
+                    cited_in(text),
                     criteria=len(marks),
                     unticked=_CRITERION.findall(body).count(" "),
                     closing_basis=has_closing_basis(fields) or is_closed_question(fields),

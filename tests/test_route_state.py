@@ -279,15 +279,27 @@ def test_a_row_whose_source_is_gone_is_not_stale(tmp_path):
     assert not dataclasses.replace(row(), digest="abc").stale(root)
 
 
-def test_a_recopied_row_carries_the_new_digest_and_day_as_a_copy(tmp_path):
+def test_a_recopied_row_records_the_new_copy_but_publishes_nothing_yet(tmp_path):
     root = make_queue(tmp_path, "src")
     write_brief(root, "b1")
     closed = dataclasses.replace(row(), event="closed", digest="old")
 
     again = closed.recopied(read(root), "2026-12-09")
 
-    assert (again.event, again.date, again.digest) == ("copied", "2026-12-09", read(root).digest)
+    assert (again.event, again.date, again.digest) == ("copied", "2026-12-09", "old")
+    assert again.materialised == read(root).digest and again.unpublished
     assert (again.id, again.source, again.to) == (closed.id, closed.source, closed.to)
+
+
+def test_a_published_row_holds_the_digest_of_the_copy_on_disk(tmp_path):
+    root = make_queue(tmp_path, "src")
+    write_brief(root, "b1")
+    recopied = dataclasses.replace(row(), digest="old").recopied(read(root), "2026-12-09")
+
+    held = recopied.published("2026-12-10")
+
+    assert held.digest == read(root).digest == held.copy_digest and not held.unpublished
+    assert RouteRow.of(held.row()) == held
 
 
 @pytest.mark.parametrize(

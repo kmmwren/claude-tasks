@@ -81,6 +81,16 @@ def untagged(text: str, milestone: str) -> str:
     return "---\n" + "\n".join(lines[:-1]) + "\n---\n" + rest if lines[:-1] else rest
 
 
+def source_digest(text: str, milestone: str, path: pathlib.Path) -> str:
+    """The digest of the source a copy's `text` was made from, with what the copy gained taken off."""
+    return InboxBrief(path, untagged(unlogged(text), milestone)).digest
+
+
+def copy_body(text: str, milestone: str) -> str:
+    """What a copy of the source `text` reads as, before the line it gains."""
+    return tagged(text, milestone).rstrip("\n") + "\n"
+
+
 @dataclasses.dataclass(frozen=True)
 class Copy:
     """The copy of one brief at one path of a route's queue."""
@@ -98,7 +108,7 @@ class Copy:
 
     @property
     def body(self) -> str:
-        return tagged(self.brief.text, self.route.milestone).rstrip("\n") + "\n"
+        return copy_body(self.brief.text, self.route.milestone)
 
     def _logged(self, today: str) -> str:
         return log_line(self.brief, self.route.project, today)
@@ -132,9 +142,9 @@ class Copy:
         return True
 
     def edited_since(self, row: RouteRow) -> bool:
-        """True when the copy no longer reads as the source `row` recorded; a row with no digest never does."""
-        was = untagged(unlogged(self.target.read_text()), self.route.milestone)
-        return bool(row.digest) and InboxBrief(self.target, was).digest != row.digest
+        """True when the copy no longer reads as the source the router last wrote into it; a row with no digest never does."""
+        now = source_digest(self.target.read_text(), self.route.milestone, self.target)
+        return bool(row.digest) and now != row.copy_digest
 
     def stands(self) -> bool:
         """True when the target is the copy an earlier run made of this brief, whatever day it made it."""
@@ -243,7 +253,7 @@ def as_routed(row: RouteRow, source: InboxBrief, root: pathlib.Path) -> InboxBri
 
 
 def refresh(route: Route, rows: Sequence[RouteRow], root: pathlib.Path) -> list[RouteRow]:
-    """Re-copies each source edited since it was copied over its copy; returns the rows as of the text now copied.
+    """Re-copies each source edited since it was copied over its copy; returns the rows whose copy now holds a new text.
 
     A copy that is gone or is no longer the routed copy is warned about and left out, so its source stays.
     """
@@ -262,5 +272,6 @@ def refresh(route: Route, rows: Sequence[RouteRow], root: pathlib.Path) -> list[
             continue
         if changed:
             warn(f"{row.id} was edited after it was copied; re-copied into {row.project}", PREFIX)
-        fresh.append(row.recopied(source, stamp))
+        if row.copy_digest != source.digest:
+            fresh.append(row.recopied(source, stamp))
     return fresh

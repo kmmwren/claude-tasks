@@ -14,9 +14,9 @@ from collections.abc import Iterable, Mapping, Sequence
 
 import git_sync
 from _paths import warn
-from deps import fm
+from requirements_check import cited_in
 from route_config import Route
-from route_deliver import Copy, delivery_for, materialise, refresh, relative_to, today
+from route_deliver import Copy, copy_body, delivery_for, materialise, refresh, relative_to, today
 from route_landing import Landing
 from route_plan import routable
 from route_state import (
@@ -122,10 +122,9 @@ def apply_each(desk: Desk, moves: Mapping[str, Sequence[str]]) -> dict[str, str]
     return failed
 
 
-def pointer_text(row: RouteRow, landing: Landing, front: Mapping[str, str]) -> str:
+def pointer_text(row: RouteRow, landing: Landing, requirements: Sequence[str]) -> str:
     """The stub left in routed/; it carries the brief's `requirements:` ids so a register still counts them."""
-    requirements = front.get("requirements", "")
-    carried = f"requirements: {requirements}\n" if requirements.strip("[] ") else ""
+    carried = f"requirements: [{', '.join(requirements)}]\n" if requirements else ""
     return (
         f"---\nid: {row.id}\nrouted-to: {row.project}\nrouted-on: {row.date}\n{carried}---\n\n"
         f"Moved from {row.source} into project {row.project}.\n\n"
@@ -133,15 +132,29 @@ def pointer_text(row: RouteRow, landing: Landing, front: Mapping[str, str]) -> s
     )
 
 
+def milestone_of(desk: Desk, row: RouteRow) -> str:
+    """The milestone the row's route tags its copies with; a route the queue no longer declares tags none."""
+    route = desk.table.find(row.project)
+    return route.milestone if route else ""
+
+
+def holds_source(desk: Desk, landing: Landing, row: RouteRow) -> bool:
+    """True when the upstream holds the copy as the source reads now; a row with no digest, or no source left, holds on provenance."""
+    source = InboxBrief.read(row.current(desk.root))
+    if source is None or not row.digest:
+        return landing.holds(row)
+    return landing.holds_content(row, copy_body(source.text, milestone_of(desk, row)))
+
+
 def landed(desk: Desk) -> list[tuple[RouteRow, Landing]]:
-    """The pending routes whose copy the project queue's upstream now holds and whose source is unedited since."""
+    """The pending routes whose copy, as of the source they settle on, the project queue's upstream holds."""
     landings: dict[pathlib.Path, Landing | None] = {}
     found = []
     for row in desk.ledger.pending():
         if row.queue not in landings:
             landings[row.queue] = Landing.of(row.queue)
         landing = landings[row.queue]
-        if landing and landing.holds(row) and not row.stale(desk.root):
+        if landing and holds_source(desk, landing, row) and not row.stale(desk.root):
             found.append((row, landing))
     return found
 
@@ -173,7 +186,7 @@ def _recopy_edited(desk: Desk) -> None:
     for project, rows in by_project(desk.ledger.pending()).items():
         route = desk.table.find(project)
         if route:
-            refresh(route, rows, desk.root)
+            desk.ledger.append(refresh(route, rows, desk.root))
 
 
 def settle(desk: Desk, commit: bool = True) -> list[RouteRow]:
@@ -196,7 +209,7 @@ def _settle(desk: Desk, commit: bool) -> list[RouteRow]:
     kept = {r.id: sources[r.id].read_text() for r, _ in ready if sources[r.id].exists()}
     for row, landing in ready:
         desk.pointer(row).parent.mkdir(exist_ok=True)
-        desk.pointer(row).write_text(pointer_text(row, landing, fm(kept.get(row.id, ""))))
+        desk.pointer(row).write_text(pointer_text(row, landing, cited_in(kept.get(row.id, ""))))
         sources[row.id].unlink(missing_ok=True)
     rows = [r.ended("settled", today()) for r, _ in ready]
     desk.ledger.append(rows)
@@ -226,19 +239,32 @@ def settle_quietly(desk: Desk) -> list[RouteRow]:
         return []
 
 
+def _record_published(desk: Desk, route: Route) -> None:
+    """Records, for each copy on disk the project queue's upstream now holds, that the published digest is its own."""
+    waiting = [r for r in desk.ledger.pending() if r.project == route.project and r.unpublished]
+    landing = Landing.of(route.queue) if waiting else None
+    held = [r.published(today()) for r in waiting]
+    held = [r for r in held if landing and holds_source(desk, landing, r)]
+    if held:
+        with desk.ledger.locked():
+            desk.ledger.append(held)
+
+
 def _publish(desk: Desk, project: str, rows: Sequence[RouteRow]) -> bool:
     """True when the project's copied briefs were made and published."""
     route = desk.table.find(project)
     if route is None:
         return False
     recopied = refresh(route, rows, desk.root)
+    if recopied:
+        with desk.ledger.locked():
+            desk.ledger.append(recopied)
     paths = materialise(route, rows, desk.root)
     if not paths:
         return False
     published = delivery_for(route).publish(paths, f"route: landing {len(paths)} brief(s)")
-    if published and recopied:
-        with desk.ledger.locked():
-            desk.ledger.append(recopied)
+    if published:
+        _record_published(desk, route)
     return published
 
 

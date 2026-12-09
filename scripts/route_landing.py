@@ -13,6 +13,7 @@ import subprocess
 
 import git_sync
 from _concurrency import NETWORK_TIMEOUT
+from route_deliver import unlogged
 from route_state import RouteRow
 
 
@@ -55,21 +56,27 @@ class Landing:
     def rel(self, target: pathlib.Path) -> str:
         return str(target.resolve().relative_to(self.top.resolve()))
 
-    def landed_path(self, row: RouteRow) -> str | None:
-        """Where the upstream holds the copy this route made, in whichever status folder of its queue it now sits."""
+    def copies(self, row: RouteRow) -> list[str]:
+        """Where the upstream holds a file named like the routed copy, the recorded path first, in any status folder of its queue."""
         target = pathlib.Path(row.to)
         queue = self.rel(target.parent.parent)
         prefix = "" if queue == "." else f"{queue}/"
         folders = _git(self.top, "ls-tree", "-d", "--name-only", f"{self.upstream}:{prefix}")
         names = [f"{prefix}{folder}/{target.name}" for folder in (folders or "").splitlines()]
         found = names and _git(self.top, "ls-tree", "--name-only", self.upstream, "--", *names)
-        recorded_first = sorted(
-            (found or "").splitlines(), key=lambda path: path != self.rel(target)
-        )
-        return next((p for p in recorded_first if row.routed_copy(self.read(p) or "")), None)
+        return sorted((found or "").splitlines(), key=lambda path: path != self.rel(target))
+
+    def landed_path(self, row: RouteRow) -> str | None:
+        """Where the upstream holds the copy this route made, in whichever status folder of its queue it now sits."""
+        return next((p for p in self.copies(row) if row.routed_copy(self.read(p) or "")), None)
 
     def holds(self, row: RouteRow) -> bool:
         return self.landed_path(row) is not None
+
+    def holds_content(self, row: RouteRow, body: str) -> bool:
+        """True when the upstream holds this route's copy reading as `body`, less the line the copy gained."""
+        texts = (self.read(p) or "" for p in self.copies(row))
+        return any(row.routed_copy(t) and unlogged(t) == body for t in texts)
 
     def read(self, path: str) -> str | None:
         """The upstream's text of a file, which `_git` returns without its final newline."""

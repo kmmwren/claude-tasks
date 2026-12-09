@@ -370,7 +370,9 @@ def test_refresh_recopies_an_edited_source_and_returns_its_row_at_the_new_text(t
 
     fresh = refresh(route_to(queue), [row], source)
 
-    assert [(r.id, r.digest, r.event) for r in fresh] == [("b1", edited.digest, "copied")]
+    assert [(r.id, r.materialised, r.digest, r.event) for r in fresh] == [
+        ("b1", edited.digest, row.digest, "copied")
+    ]
     assert "second" in (queue / "ready" / "b1.md").read_text()
     assert "b1 was edited after it was copied; re-copied into shop" in capsys.readouterr().err
 
