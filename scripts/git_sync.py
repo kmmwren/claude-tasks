@@ -29,7 +29,7 @@ from _concurrency import NETWORK_TIMEOUT, Deadline, HeldLock, repo_lock  # noqa:
 from _credentials import carries_credential  # noqa: E402
 from _default_branch import default_branch  # noqa: E402
 from _log_conflict import Rebase  # noqa: E402
-from _paths import is_brief, resolve_root, warn  # noqa: E402
+from _paths import LIFECYCLE, is_brief, resolve_root, warn  # noqa: E402
 from _push_state import PushState  # noqa: E402
 from _queue_scope import elsewhere_warnings, pending_count, pending_line  # noqa: E402
 from _tree_state import TreeState  # noqa: E402
@@ -205,11 +205,24 @@ def _diff_names(root: pathlib.Path, rev_range: str, kind: str) -> list[str]:
     return names
 
 
-def _rival_briefs(root: pathlib.Path) -> list[str]:
-    """Briefs the unpushed commits add whose id origin already files in another state dir.
+@dataclasses.dataclass(frozen=True)
+class BriefClash:
+    """One brief id filed in two state dirs of the same queue; the further-along state is kept."""
 
-    The commit-time check sees only the state fetched then; a rival pushed since rebases cleanly
-    (different paths), so the push must refuse it once origin is refreshed.
+    kept: pathlib.PurePath
+    dropped: pathlib.PurePath
+
+    @classmethod
+    def between(cls, one: pathlib.PurePath, other: pathlib.PurePath) -> "BriefClash":
+        ranked = sorted((one, other), key=lambda p: LIFECYCLE.index(p.parent.name))
+        return cls(kept=ranked[1], dropped=ranked[0])
+
+
+def _brief_clashes(root: pathlib.Path) -> list[BriefClash]:
+    """Briefs the unpushed commits add whose id origin already files in another state dir of the same queue.
+
+    Call it on a tree rebased onto origin: a rival pushed since the commit rebases cleanly (different
+    paths), so only the post-rebase tree shows both copies.
     """
     remote = f"origin/{default_branch(root)}"
     listed = _git(
@@ -219,10 +232,25 @@ def _rival_briefs(root: pathlib.Path) -> list[str]:
     filed = [pathlib.PurePath(p) for p in listed if p not in moved_away and is_brief(p)]
     added = (pathlib.PurePath(p) for p in _diff_names(root, f"{remote}...HEAD", "A") if is_brief(p))
     return [
-        str(new)
+        BriefClash.between(new, f)
         for new in added
-        if any(f.name == new.name and f.parent != new.parent for f in filed)
+        for f in filed
+        if f.name == new.name and f.parent.parent == new.parent.parent and f.parent != new.parent
     ]
+
+
+def _settle_clashes(wt: pathlib.Path, clashes: Sequence[BriefClash]) -> bool:
+    """Commit the removal of each clash's earlier state so one copy of the id is pushed; False when git refuses."""
+    if not clashes:
+        return True
+    dropped = sorted({str(c.dropped) for c in clashes})
+    removed = _git(
+        wt, "rm", "-q", "--ignore-unmatch", "--", *dropped, capture_output=True, text=True
+    )
+    kept = ", ".join(sorted({str(c.kept) for c in clashes}))
+    message = f"queue: settle duplicate brief id, keep {kept}"
+    committed = _git(wt, "commit", "-q", "-m", message, capture_output=True, text=True)
+    return removed.returncode == 0 and committed.returncode == 0
 
 
 def _stage_named_briefs(
@@ -281,10 +309,33 @@ def _short_log(root: pathlib.Path, rev_range: str) -> str:
     return "; ".join(out.splitlines()) or "none"
 
 
+AHEAD_ALERT = (
+    20  # unpushed commits past which a deferred push is a standing alert, not a transient one
+)
+
+
+def _unpushed_count(root: pathlib.Path) -> int:
+    out = _git(
+        root,
+        "rev-list",
+        "--count",
+        f"origin/{default_branch(root)}..HEAD",
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    return int(out) if out.isdigit() else 0
+
+
 def _report_divergence(root: pathlib.Path, why: str, parked: str = "") -> None:
     branch = default_branch(root)
+    ahead = _unpushed_count(root)
+    standing = (
+        f"ALERT: {ahead} unpushed commits, the queue is not reaching origin. "
+        if ahead > AHEAD_ALERT
+        else ""
+    )
     print(
-        f"  (push deferred: {why}. {parked + '. ' if parked else ''}"
+        f"  ({standing}push deferred: {why}. {parked + '. ' if parked else ''}"
         f"Local commits kept, unpushed: {_short_log(root, f'origin/{branch}..HEAD')}. "
         f"Remote commits not integrated: {_short_log(root, f'HEAD..origin/{branch}')}. "
         f"Resolve on a detached worktree, never the checked-out {branch}: {_recovery_steps(root)}.)"
@@ -377,6 +428,11 @@ def _rebase_and_push(root: pathlib.Path, wt: pathlib.Path, deadline: Deadline) -
     if not rebased.completed:
         _report_divergence(root, rebased.reason, _park_local_commits(root, deadline))
         return False
+    if not _settle_clashes(wt, _brief_clashes(wt)):
+        _report_divergence(
+            root, "could not settle a duplicate brief id", _park_local_commits(root, deadline)
+        )
+        return False
     pushed = _git(
         wt,
         "push",
@@ -416,13 +472,6 @@ def _integrate_remote(root: pathlib.Path, deadline: Deadline) -> bool:
     refuses to move when an edit overlaps an incoming change.
     """
     _fetch_origin(root, deadline)
-    rivals = _rival_briefs(root)
-    if rivals:
-        why = (
-            f"{', '.join(rivals)} would duplicate a brief id origin already files in another state"
-        )
-        _report_divergence(root, why, _park_local_commits(root, deadline))
-        return False
     with scratch_worktree(root) as wt:
         if not _rebase_and_push(root, wt, deadline):
             return False
