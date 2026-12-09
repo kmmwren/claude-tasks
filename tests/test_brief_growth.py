@@ -3,7 +3,7 @@
 import git_sync
 import pre_commit
 import transition
-from brief_growth import MAX_BRIEF_BYTES, OVER_CAP_SLACK, BriefGrowth, Staged
+from brief_growth import HARD_CEILING, MAX_BRIEF_BYTES, OVER_CAP_SLACK, BriefGrowth, Staged
 
 from tests.test_done_guard import TICKED, brief, seed
 from tests.test_git_sync import git, make_repo
@@ -123,6 +123,36 @@ def test_refuses_an_oversized_brief_that_grows_by_more_than_the_move_slack(tmp_p
     assert BriefGrowth(repo).staged_refusals()
 
 
+def test_stops_an_oversized_brief_creeping_up_by_the_move_slack_each_commit(tmp_path):
+    text = padded("big", MAX_BRIEF_BYTES * 2)
+    repo = committed(tmp_path, text)
+    for _ in range(HARD_CEILING // OVER_CAP_SLACK):
+        text += "x" * OVER_CAP_SLACK
+        stage(repo, "ready/big.md", text)
+        if BriefGrowth(repo).staged_refusals():
+            break
+        git(repo, "commit", "-qm", "grow", "--no-verify")
+
+    assert BriefGrowth(repo).staged_refusals()
+    assert len(git(repo, "show", "HEAD:ready/big.md").stdout.encode()) <= HARD_CEILING
+
+
+def test_lets_an_oversized_brief_with_many_open_criteria_close(tmp_path):
+    open_ten = "\n".join(f"- [ ] criterion {n}" for n in range(10))
+    big = brief("big", open_ten) + PAD * (MAX_BRIEF_BYTES * 2 // len(PAD))
+    repo = committed(tmp_path, big)
+
+    transition.move_brief(
+        "big",
+        "done",
+        repo,
+        settle_with="PR #12 merged, https://github.com/kmmwren/claude-tasks/pull/12",
+    )
+    git(repo, "add", "-A")
+
+    assert BriefGrowth(repo).staged_refusals() == []
+
+
 def test_sync_lands_the_fine_brief_and_unstages_the_overgrown_one(tmp_path, capsys):
     repo = make_repo(tmp_path)
     seed(repo, "ready", "big", TICKED)
@@ -150,3 +180,16 @@ def test_sync_keeps_an_overgrown_moved_brief_at_its_source(tmp_path, capsys):
     files = git(repo, "ls-tree", "-r", "--name-only", "HEAD").stdout.splitlines()
     assert "ready/big.md" in files and "done/big.md" not in files
     assert "WARNING" in capsys.readouterr().out
+
+
+def test_lets_a_brief_already_past_the_ceiling_move_but_not_grow_in_place(tmp_path):
+    repo = committed(tmp_path, padded("big", HARD_CEILING + MAX_BRIEF_BYTES))
+
+    transition.move_brief("big", "in-progress", repo, assignee="me", today="2026-12-09")
+    git(repo, "add", "-A")
+    assert BriefGrowth(repo).staged_refusals() == []
+
+    git(repo, "commit", "-qm", "move", "--no-verify")
+    grown = (repo / "in-progress" / "big.md").read_text() + "x" * 40
+    stage(repo, "in-progress/big.md", grown)
+    assert BriefGrowth(repo).staged_refusals()

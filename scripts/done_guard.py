@@ -9,6 +9,7 @@ brief with no criteria needs a `closed_reason:` that stands without them. A park
 """
 
 import datetime
+import itertools
 import pathlib
 import re
 import subprocess
@@ -28,6 +29,7 @@ OPEN_BOX = re.compile(r"^(\s*- )\[ \](.*)$", re.M)
 STATUS_LINE = re.compile(r"(?m)^status:.*$")
 OPEN_FOLDERS = ("inbox", "ready", "in-progress", "blocked", "parked")
 LOG_HEADING = "## Execution log"
+SAME_NOTE = "same"
 
 
 class UntickedCriteriaError(ValueError):
@@ -74,15 +76,22 @@ def unticked_criteria(text: str) -> list[str]:
 def settle_criteria(text: str, note: str, only: Callable[[str], bool] | None = None) -> str:
     """Tick open Success criteria lines, appending `note`, for a brief whose work the world already settled.
 
-    `only` limits the ticking to the lines it accepts, for evidence that covers some criteria and not all.
+    The first ticked line carries `note` and the rest say `(same)`, so a close costs one note however many
+    criteria it ticks. `only` limits the ticking to the lines it accepts, for evidence that covers some
+    criteria and not all.
     """
     section = SECTION.search(text)
     if not section:
         return text
     wanted = only or (lambda line: True)
+    notes = itertools.chain([note], itertools.repeat(SAME_NOTE))
 
     def tick(box: re.Match[str]) -> str:
-        return f"{box.group(1)}[x]{box.group(2)} ({note})" if wanted(box.group(0)) else box.group(0)
+        return (
+            f"{box.group(1)}[x]{box.group(2)} ({next(notes)})"
+            if wanted(box.group(0))
+            else box.group(0)
+        )
 
     ticked = OPEN_BOX.sub(tick, section.group(1))
     return text[: section.start(1)] + ticked + text[section.end(1) :]

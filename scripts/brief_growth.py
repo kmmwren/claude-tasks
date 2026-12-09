@@ -5,6 +5,7 @@ bigger. Only growth is refused: a brief already over a limit may always shrink, 
 Stdlib only.
 """
 
+import math
 import pathlib
 import re
 import subprocess
@@ -13,12 +14,16 @@ from dataclasses import dataclass
 
 from _paths import TASK_DIRS
 
-# INFERRED from the queue (5745 briefs: median 1707 B, p90 3253 B, 20 over 16 KB): 16 KB is ~10x the median, so
-# the cap catches only outliers while a session that reads its briefs whole stays affordable.
+# INFERRED from the queue (5766 briefs: median 1706 B, p90 3253 B, p99 10922 B, 20 over 16 KB): 16 KB is ~10x
+# the median, so the cap catches only outliers while a session that reads its briefs whole stays affordable.
 MAX_BRIEF_BYTES = 16 * 1024
 # A move or claim rewrites frontmatter and appends one log line (~26 B measured); a close adds its basis. 512 B
 # lets an already-over-cap brief take one such commit; larger growth is still refused.
 OVER_CAP_SLACK = 512
+# Slack is measured from HEAD each commit, so alone it would let an over-cap brief creep up for ever. INFERRED
+# margin: 3x the cap is 48 KB, which holds 16 of the 20 over-cap briefs (the other 4 run 66-110 KB); an edit that
+# is not a move never takes a brief past it, and a brief already past it takes only moves until compacted.
+HARD_CEILING = 3 * MAX_BRIEF_BYTES
 HANDOFF_HEADING = re.compile(r"^## Handoff\b", re.MULTILINE)
 COMPACT = "git keeps the history, so cite the sha instead of pasting it"
 
@@ -28,6 +33,9 @@ class GrowthRule(ABC):
 
     limit: int
     slack: int = 0  # growth a brief already past `limit` may still take in one commit
+    hard: float = (
+        math.inf
+    )  # a brief past `limit` never grows beyond this; one already beyond it never grows
 
     @abstractmethod
     def measure(self, text: str) -> int: ...
@@ -35,15 +43,26 @@ class GrowthRule(ABC):
     @abstractmethod
     def explain(self, rel: str, now: int) -> str: ...
 
-    def refusal(self, rel: str, before: str, after: str) -> str | None:
+    def refusal(self, rel: str, before: str, after: str, moved: bool = False) -> str | None:
         was, now = self.measure(before), self.measure(after)
-        ceiling = was + self.slack if was > self.limit else self.limit
-        return self.explain(rel, now) if now > ceiling else None
+        return self.explain(rel, now) if now > self.ceiling(was, moved) else None
+
+    def ceiling(self, was: int, moved: bool = False) -> float:
+        """The most a commit may leave a brief measuring `was` at HEAD.
+
+        A move takes its slack at any size, so a brief past `hard` can still be claimed or closed; any other
+        edit stops at `hard`, so repeated small edits cannot creep a brief past it.
+        """
+        if was <= self.limit:
+            return self.limit
+        grown = was + self.slack
+        return grown if moved else max(was, min(grown, self.hard))
 
 
 class SizeCap(GrowthRule):
     limit = MAX_BRIEF_BYTES
     slack = OVER_CAP_SLACK
+    hard = HARD_CEILING
 
     def measure(self, text: str) -> int:
         return len(text.encode())
@@ -85,6 +104,10 @@ class Staged:
             found.append(Staged(rel, source))
             i += 3 if renamed else 2
         return found
+
+    @property
+    def moved(self) -> bool:
+        return self.rel != self.source
 
     @property
     def is_brief(self) -> bool:
@@ -144,7 +167,7 @@ class BriefGrowth:
             found += [
                 Refusal(staged, m)
                 for r in self.rules
-                if (m := r.refusal(staged.rel, before, after))
+                if (m := r.refusal(staged.rel, before, after, staged.moved))
             ]
         return found
 
