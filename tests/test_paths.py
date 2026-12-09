@@ -250,3 +250,37 @@ def test_cwd_in_an_uninitialised_tasks_dir_does_not_override_the_env_var(tmp_pat
 
 def test_enclosing_queue_is_none_outside_every_queue(tmp_path):
     assert _paths.enclosing_queue(tmp_path) is None
+
+
+def test_session_queue_path_reads_the_env_it_is_given_not_the_process_environment(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv(_paths.HOME_ENV, str(tmp_path / "process-home"))
+    env = {_paths.HOME_ENV: str(tmp_path / "home")}
+
+    assert _paths.session_queue_path("spike", env) == tmp_path / "home" / "queues" / "spike"
+
+
+def test_session_queue_path_falls_back_to_the_default_home_when_unset_or_empty(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    expected = tmp_path / ".claude-tasks" / "queues" / "spike"
+
+    assert _paths.session_queue_path("spike", {}) == expected
+    assert _paths.session_queue_path("spike", {_paths.HOME_ENV: ""}) == expected
+
+
+def test_session_queue_path_expands_a_home_relative_setting(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    assert (
+        _paths.session_queue_path("spike", {_paths.HOME_ENV: "~/elsewhere"})
+        == tmp_path / "elsewhere" / "queues" / "spike"
+    )
+
+
+def test_session_queue_path_reads_the_process_environment_when_given_none(tmp_path, monkeypatch):
+    monkeypatch.setenv(_paths.HOME_ENV, str(tmp_path / "home"))
+
+    assert _paths.session_queue_path("spike") == tmp_path / "home" / "queues" / "spike"

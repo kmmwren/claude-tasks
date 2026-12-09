@@ -1,14 +1,18 @@
 import io
 import json
+import subprocess
 import tomllib
 
 import pytest
 from route import main
-from route_config import Lifecycle, RouteTable
+from route_config import Lifecycle, Route, RouteTable
+from route_home import destination, milestone_ids
+from route_session import fold
 from route_state import Desk
 from route_write import set_route
 
 from tests.route_helpers import desk_with, make_queue, route_block, write_brief
+from tests.test_git_sync import git
 
 CART = route_block("cart", "{cart}", names=["Checkout"], terms=["cart-api"])
 SESSION = "sess-1"
@@ -69,6 +73,97 @@ def test_set_route_updates_one_routes_keys_and_leaves_its_neighbours(tmp_path):
     assert rows["cart"]["session"] == SESSION and rows["cart"]["names"] == ["Checkout"]
     assert rows["other"] == {"project": "other", "queue": str(other)}
     assert "# about other" in (root / "tasks.toml").read_text()
+
+
+def test_a_table_the_text_scan_cuts_short_is_not_taken_for_the_route_asked_for(tmp_path):
+    """A header-shaped line inside a multi-line string ends the scanned table early, mid-string."""
+    root = make_queue(tmp_path, "source")
+    config = root / "tasks.toml"
+    config.write_text(
+        config.read_text()
+        + '\n[[route]]\nproject = "b"\nqueue = "/b"\nnote = """\n[x]\n"""\n\n'
+        + '[[route]]\nproject = "a"\nqueue = "/old"\n'
+    )
+
+    set_route(root, "a", {"queue": "/new"})
+
+    rows = {r["project"]: r for r in tomllib.loads(config.read_text())["route"]}
+    assert rows["a"]["queue"] == "/new"
+    assert rows["b"] == {"project": "b", "queue": "/b", "note": "[x]\n"}
+    assert len(tomllib.loads(config.read_text())["route"]) == 2
+
+
+def test_set_route_refuses_and_writes_nothing_when_the_edit_does_not_round_trip(tmp_path):
+    """The key's text sits inside a multi-line string, so rewriting that line never sets the key."""
+    root = make_queue(tmp_path, "source")
+    config = root / "tasks.toml"
+    config.write_text(
+        config.read_text() + '\n[[route]]\nproject = "a"\nnote = """\nqueue = old\n"""\n'
+    )
+    before = config.read_text()
+
+    with pytest.raises(ValueError, match=r"route: writing \['queue'\] for a did not round-trip"):
+        set_route(root, "a", {"queue": "/new"})
+
+    assert config.read_text() == before
+
+
+def test_a_milestones_file_that_cannot_be_read_lists_no_milestones(tmp_path):
+    queue = make_queue(tmp_path, "cart")
+    (queue.parent / "milestones.toml").write_text("# no milestone tables\n")
+    (queue / "tasks.toml").write_text(
+        (queue / "tasks.toml").read_text() + '\nmilestones = "milestones.toml"\n'
+    )
+
+    assert milestone_ids(queue) == []
+
+
+def test_which_still_names_the_queue_when_its_milestones_file_is_unreadable(tmp_path, capsys):
+    desk, queues = desk_with(tmp_path, CART, targets=["cart"])
+    cart = queues["cart"]
+    (cart / "tasks.toml").write_text(
+        (cart / "tasks.toml").read_text() + '\nmilestones = "missing.toml"\n'
+    )
+
+    assert cli(desk.root, "which", "Fix cart-api", "--text", "the cart-api again") == 0
+
+    shown = out_json(capsys)
+    assert shown["queue"] == str(cart) and shown["milestones"] == []
+
+
+def test_the_destination_of_a_queue_in_a_repository_is_its_place_in_the_given_worktree(tmp_path):
+    repo, worktree = tmp_path / "repo", tmp_path / "worktree"
+    queue = make_queue(repo, "shop")
+    git(repo, "init", "-q")
+
+    assert destination(Route("shop", queue), worktree) == worktree / "shop" / ".tasks"
+    assert destination(Route("shop", queue), None) == queue
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [OSError("no interpreter"), subprocess.TimeoutExpired("fold", 1)],
+    ids=["oserror", "timeout"],
+)
+def test_a_fold_that_cannot_run_is_reported_and_keeps_the_session_project(
+    tmp_path, capsys, monkeypatch, failure
+):
+    desk, _ = linked(tmp_path, capsys)
+    route = routes_of(desk.root).find("spike")
+    capsys.readouterr()
+
+    def run(*args, **kwargs):
+        raise failure
+
+    monkeypatch.setattr(subprocess, "run", run)
+
+    assert fold(route) is False
+    assert cli(desk.root, "end-session", "--session", SESSION) == 0
+
+    seen = capsys.readouterr()
+    assert seen.out == ""
+    assert seen.err.count(f"route: folding spike ({route.queue}) failed: {failure}") == 2
+    assert routes_of(desk.root).find("spike").lifecycle is Lifecycle.SESSION
 
 
 def test_a_session_route_reads_its_lifecycle_and_takes_no_briefs(tmp_path):
