@@ -79,6 +79,24 @@ def test_superseded_by_refuses_an_uncarried_criterion(queue):
     assert (queue / "ready" / "old-two.md").exists()
 
 
+def test_an_uncarried_refusal_never_tells_a_session_to_paste_the_criterion_or_echoes_it_whole(
+    queue,
+):
+    quoted = "- [ ] " + "rotate the credential vault keys " * 40
+    put(queue, "ready", "old-three", quoted)
+    put(queue, "ready", "unrelated-two", "- [ ] paint the shed")
+
+    with pytest.raises(ValueError, match="not carried") as refused:
+        transition.move_brief("old-three", "done", queue, superseded_by=["unrelated-two"])
+
+    message = str(refused.value)
+    assert "Append each" not in message
+    assert "short criterion" in message and "never the quoted message" in message
+    assert "peer-" in message and "--settle-with" in message
+    assert "one line in the parent brief" in message
+    assert quoted.strip() not in message and len(message) < len(quoted)
+
+
 def _other_queue(tmp_path, monkeypatch, brief_id: str, criteria: str) -> pathlib.Path:
     other = make_queue(tmp_path, {brief_id: {"status": "ready"}}, project_name="elsewhere")
     (other / "ready" / f"{brief_id}.md").write_text(brief(brief_id, criteria))

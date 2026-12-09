@@ -14,6 +14,8 @@ SUPERSEDED_NOTE = re.compile(r"supersed|duplicate|replaced by|folded into", re.I
 # A criterion counts as carried when this share of its significant words appear in the successors.
 CARRY_THRESHOLD = 0.6
 MIN_TOKEN_LEN = 4
+# assumed: enough to recognise a criterion; one that quotes a whole message is never echoed in full.
+LISTED_CHARS = 160
 STOPWORDS = frozenset(
     {
         "with",
@@ -53,18 +55,25 @@ STOPWORDS = frozenset(
 )
 
 
+def _gist(line: str) -> str:
+    text = line.strip()
+    return text if len(text) <= LISTED_CHARS else text[:LISTED_CHARS].rstrip() + " ..."
+
+
 class UncarriedCriteriaError(ValueError):
     """A brief cannot close as superseded while its successors lack one of its open criteria."""
 
     def __init__(self, brief_id: str, lines: list[str], successors: list[str]):
         self.lines = lines
-        listing = "\n".join(f"  {ln.strip()}" for ln in lines)
+        listing = "\n".join(f"  {_gist(ln)}" for ln in lines)
         super().__init__(
             f"{brief_id!r} has {len(lines)} unticked success criteria not carried by "
             f"{', '.join(successors)}; not moved to done:\n{listing}\n"
             f"Restate each as one short criterion in a successor brief's Success criteria, its gist "
             f"and never the quoted message (git keeps the original), or tick it with evidence if it "
-            f"is already met; then re-run the move."
+            f"is already met; then re-run the move. A peer reply (peer-*.md) retires the same way: "
+            f"`transition.py move <id> done --settle-with <where it was answered>` plus one line in "
+            f"the parent brief, never its body."
         )
 
 
