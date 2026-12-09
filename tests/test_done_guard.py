@@ -524,6 +524,21 @@ def test_settle_criteria_only_ticks_the_lines_the_predicate_accepts():
     assert "- [x] merged (ev)" in ticked and "- [ ] deployed" in ticked
 
 
+def test_settle_criteria_carries_the_note_once_and_says_same_on_the_rest():
+    text = "## Success criteria\n\n- [ ] merged\n- [ ] deployed\n- [ ] verified\n"
+    assert settle_criteria(text, "PR 1") == (
+        "## Success criteria\n\n- [x] merged (PR 1)\n- [x] deployed (same)\n- [x] verified (same)\n"
+    )
+
+
+def test_settle_criteria_same_notes_follow_only_the_ticked_lines():
+    text = "## Success criteria\n\n- [ ] merged\n- [ ] deployed\n- [ ] verified\n"
+    ticked = settle_criteria(text, "ev", only=lambda line: "merged" not in line)
+    assert "- [ ] merged" in ticked
+    assert "- [x] deployed (ev)" in ticked
+    assert "- [x] verified (same)" in ticked
+
+
 def question(outcome: str, answered_at: str) -> str:
     """A brief as questions_store.to_brief writes it: no Success criteria, the outcome is the record."""
     return (

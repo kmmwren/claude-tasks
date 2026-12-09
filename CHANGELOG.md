@@ -33,7 +33,12 @@
   has landed. See README, "Routing briefs into project queues".
 - **A git pre-commit hook runs the done backstop on a hand `git commit`.** `githooks/pre-commit` execs
   `scripts/pre_commit.py`, which applies `done_guard`'s own rules to the briefs staged as added or renamed into
-  done/ or parked/ and refuses the commit with the backstop's message. `git_sync` points a queue repo's
+  done/ or parked/ and refuses the commit with the backstop's message. It also runs `brief_growth` on every
+  brief staged as added, modified or renamed in any of the six queue folders (inbox, ready, in-progress,
+  blocked, done, parked): a brief may not grow past the 16 KB cap (`MAX_BRIEF_BYTES`), a brief already over
+  the cap may take 512 B per commit (a move or claim) up to the 48 KB ceiling (`HARD_CEILING`), and a second
+  `## Handoff` section is refused; the refusal says to compact to the current state because git keeps the
+  history. `projects/*/.tasks` briefs are not capped. `git_sync` points a queue repo's
   `core.hooksPath` at `githooks/` when it is unset or names a directory that no longer exists (`hooks_path.py`);
   a hooksPath that names a live directory, or a hook already in `.git/hooks`, is left alone with a warning.
 

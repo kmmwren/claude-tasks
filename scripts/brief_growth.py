@@ -12,13 +12,13 @@ import subprocess
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
-from _paths import TASK_DIRS
+from _paths import TASK_DIRS, is_brief
 
 # INFERRED from the queue (5766 briefs: median 1706 B, p90 3253 B, p99 10922 B, 20 over 16 KB): 16 KB is ~10x
 # the median, so the cap catches only outliers while a session that reads its briefs whole stays affordable.
 MAX_BRIEF_BYTES = 16 * 1024
-# A move or claim rewrites frontmatter and appends one log line (~26 B measured); a close adds its basis. 512 B
-# lets an already-over-cap brief take one such commit; larger growth is still refused.
+# INFERRED: a move or claim rewrites frontmatter and appends one log line (~26 B measured) and a close adds its
+# basis, so 512 B lets an already-over-cap brief take one such commit; larger growth is still refused.
 OVER_CAP_SLACK = 512
 # Slack is measured from HEAD each commit, so alone it would let an over-cap brief creep up for ever. INFERRED
 # margin: 3x the cap is 48 KB, which holds 16 of the 20 over-cap briefs (the other 4 run 66-110 KB); an edit that
@@ -111,7 +111,7 @@ class Staged:
 
     @property
     def is_brief(self) -> bool:
-        return self.rel.endswith(".md") and self.rel.count("/") == 1
+        return is_brief(self.rel)
 
 
 @dataclass(frozen=True)
