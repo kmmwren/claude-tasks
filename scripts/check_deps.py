@@ -30,6 +30,9 @@ Finds, in one pass:
                      phrases such as "vendor records", plus the queue's `[vendor_evidence] data_patterns`) with no
                      `Real tenant:` criterion
   real-tenant-via-ci  a `Real tenant:` criterion that names CircleCI or a CI job; measure it with a query on real data
+  decision-contradiction  a brief still to be done that names the nouns of a recorded decision (the decisions
+                     directory's `**Nouns:**` lines) without citing it; update the brief, or once it is already
+                     right add a line `Consistent with <decision id or file stem>: <why>`
   unshipped          a brief in a queue inside another repo that has sat untracked or modified there for
                      over 6 hours: nothing landed it on the host's default branch (scripts/host_land.py <queue>)
 
@@ -48,6 +51,15 @@ from collections.abc import Sequence
 
 from _paths import is_brief, known_roots, require_queue, resolve_root
 from brief_ids import filed_twice, lost_since
+from decision_consistency import (
+    Corpus,
+    Decision,
+    Document,
+    Finding,
+    binding_decisions,
+    broad_nouns,
+    findings_for,
+)
 from deps import (
     Brief,
     awaits_release,
@@ -132,12 +144,55 @@ def check(
         problems += _brief_problems(b, known, done, roots)
         problems += [Problem(f.kind, b.id, f.detail) for f in prose_problems(b, known, directory)]
         problems += _vendor_evidence_problems(b, vendor_data)
+    problems += _decision_problems(root, queue, directory)
     problems += _filing_problems(root, queue, against)
     problems += _milestone_problems(root, queue)
     problems += _unshipped_problems(root)
     for path in facts_files(root):
         problems += _facts_problems(path, known)
     return problems
+
+
+def _decision_problems(
+    root: pathlib.Path, queue: list[Brief], directory: pathlib.Path
+) -> list[Problem]:
+    """One finding per brief still to be done and decision whose nouns the brief names without citing it.
+
+    A noun found in more of the queue's briefs than MAX_DOCUMENTS_PER_NOUN names a common tool, not what the
+    decision replaced, so it is left out. The detail carries the decision and its nouns, never a line number,
+    so the daily alert keeps one stable key per brief and decision.
+    """
+    if not directory.is_dir():
+        return []
+    corpus = Corpus(
+        Document(root / b.status / f"{b.id}.md", b.body) for b in queue if b.status != "done"
+    )
+    return [
+        problem
+        for decision in binding_decisions(directory)
+        for problem in _contradictions(decision, corpus)
+    ]
+
+
+def _contradictions(decision: Decision, corpus: Corpus) -> list[Problem]:
+    found = findings_for(decision, corpus)
+    broad = broad_nouns(found)
+    by_brief: dict[str, list[Finding]] = {}
+    for f in found:
+        if f.noun not in broad:
+            by_brief.setdefault(f.path.stem, []).append(f)
+    return [
+        Problem("decision-contradiction", brief_id, _contradiction_detail(decision, items))
+        for brief_id, items in by_brief.items()
+    ]
+
+
+def _contradiction_detail(decision: Decision, items: list[Finding]) -> str:
+    nouns = ", ".join(f"`{i.noun}`" for i in items)
+    return (
+        f"names {nouns} of decision {decision.name} without citing it; "
+        f"update it, or add `Consistent with {decision.cite}: <why>`"
+    )
 
 
 def _filing_problems(
