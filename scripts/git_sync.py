@@ -25,11 +25,12 @@ SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS_DIR))
 
 from _advance import advance_to_origin  # noqa: E402
+from _brief_clash import brief_clashes, settle_clashes  # noqa: E402
 from _concurrency import NETWORK_TIMEOUT, Deadline, HeldLock, repo_lock  # noqa: E402
 from _credentials import carries_credential  # noqa: E402
 from _default_branch import default_branch  # noqa: E402
 from _log_conflict import Rebase  # noqa: E402
-from _paths import LIFECYCLE, is_brief, resolve_root, warn  # noqa: E402
+from _paths import is_brief, resolve_root, warn  # noqa: E402
 from _push_state import PushState  # noqa: E402
 from _queue_scope import elsewhere_warnings, pending_count, pending_line  # noqa: E402
 from _tree_state import TreeState  # noqa: E402
@@ -116,6 +117,7 @@ def _tracked(root: pathlib.Path, *flags: str) -> list[str]:
     return [path for path in out.split("\0") if path]
 
 
+AHEAD_ALERT = 20  # INFERRED: unpushed commits past which a deferred push is a standing alert, not a transient one
 FETCH_MAX_AGE = 45.0  # under the 60 s sweep interval, so every timed sweep fetches
 
 
@@ -188,71 +190,6 @@ def _shadowing_briefs(root: pathlib.Path) -> list[str]:
     return shadows
 
 
-def _diff_names(root: pathlib.Path, rev_range: str, kind: str) -> list[str]:
-    """Paths of one change kind (A or D) in `rev_range`; renames are split so a move shows as both."""
-    out = _git(
-        root,
-        "diff",
-        "--relative",
-        "--no-renames",
-        "--name-only",
-        f"--diff-filter={kind}",
-        rev_range,
-        capture_output=True,
-        text=True,
-    )
-    names: list[str] = out.stdout.splitlines()
-    return names
-
-
-@dataclasses.dataclass(frozen=True)
-class BriefClash:
-    """One brief id filed in two state dirs of the same queue; the further-along state is kept."""
-
-    kept: pathlib.PurePath
-    dropped: pathlib.PurePath
-
-    @classmethod
-    def between(cls, one: pathlib.PurePath, other: pathlib.PurePath) -> "BriefClash":
-        ranked = sorted((one, other), key=lambda p: LIFECYCLE.index(p.parent.name))
-        return cls(kept=ranked[1], dropped=ranked[0])
-
-
-def _brief_clashes(root: pathlib.Path) -> list[BriefClash]:
-    """Briefs the unpushed commits add whose id origin already files in another state dir of the same queue.
-
-    Call it on a tree rebased onto origin: a rival pushed since the commit rebases cleanly (different
-    paths), so only the post-rebase tree shows both copies.
-    """
-    remote = f"origin/{default_branch(root)}"
-    listed = _git(
-        root, "ls-tree", "-r", "--name-only", remote, capture_output=True, text=True
-    ).stdout.splitlines()
-    moved_away = set(_diff_names(root, f"{remote}...HEAD", "D"))  # the old half of our own move
-    filed = [pathlib.PurePath(p) for p in listed if p not in moved_away and is_brief(p)]
-    added = (pathlib.PurePath(p) for p in _diff_names(root, f"{remote}...HEAD", "A") if is_brief(p))
-    return [
-        BriefClash.between(new, f)
-        for new in added
-        for f in filed
-        if f.name == new.name and f.parent.parent == new.parent.parent and f.parent != new.parent
-    ]
-
-
-def _settle_clashes(wt: pathlib.Path, clashes: Sequence[BriefClash]) -> bool:
-    """Commit the removal of each clash's earlier state so one copy of the id is pushed; False when git refuses."""
-    if not clashes:
-        return True
-    dropped = sorted({str(c.dropped) for c in clashes})
-    removed = _git(
-        wt, "rm", "-q", "--ignore-unmatch", "--", *dropped, capture_output=True, text=True
-    )
-    kept = ", ".join(sorted({str(c.kept) for c in clashes}))
-    message = f"queue: settle duplicate brief id, keep {kept}"
-    committed = _git(wt, "commit", "-q", "-m", message, capture_output=True, text=True)
-    return removed.returncode == 0 and committed.returncode == 0
-
-
 def _stage_named_briefs(
     root: pathlib.Path, ids: Sequence[str], refused: Sequence[str] = ()
 ) -> None:
@@ -309,10 +246,8 @@ def _short_log(root: pathlib.Path, rev_range: str) -> str:
     return "; ".join(out.splitlines()) or "none"
 
 
-AHEAD_ALERT = 20  # INFERRED: unpushed commits past which a deferred push is a standing alert, not a transient one
-
-
-def _unpushed_count(root: pathlib.Path) -> int:
+def _unpushed_count(root: pathlib.Path) -> int | None:
+    """Commits the checkout carries that origin lacks; None when git cannot count them."""
     out = _git(
         root,
         "rev-list",
@@ -320,18 +255,22 @@ def _unpushed_count(root: pathlib.Path) -> int:
         f"origin/{default_branch(root)}..HEAD",
         capture_output=True,
         text=True,
-    ).stdout.strip()
-    return int(out) if out.isdigit() else 0
+    )
+    count = out.stdout.strip()
+    return int(count) if out.returncode == 0 and count.isdigit() else None
+
+
+def _standing_alert(ahead: int | None) -> str:
+    if ahead is None:
+        return "ALERT: could not count the unpushed commits. "
+    if ahead > AHEAD_ALERT:
+        return f"ALERT: {ahead} unpushed commits, the queue is not reaching origin. "
+    return ""
 
 
 def _report_divergence(root: pathlib.Path, why: str, parked: str = "") -> None:
     branch = default_branch(root)
-    ahead = _unpushed_count(root)
-    standing = (
-        f"ALERT: {ahead} unpushed commits, the queue is not reaching origin. "
-        if ahead > AHEAD_ALERT
-        else ""
-    )
+    standing = _standing_alert(_unpushed_count(root))
     print(
         f"  ({standing}push deferred: {why}. {parked + '. ' if parked else ''}"
         f"Local commits kept, unpushed: {_short_log(root, f'origin/{branch}..HEAD')}. "
@@ -426,7 +365,7 @@ def _rebase_and_push(root: pathlib.Path, wt: pathlib.Path, deadline: Deadline) -
     if not rebased.completed:
         _report_divergence(root, rebased.reason, _park_local_commits(root, deadline))
         return False
-    if not _settle_clashes(wt, _brief_clashes(wt)):
+    if not settle_clashes(wt, brief_clashes(wt)):
         _report_divergence(
             root, "could not settle a duplicate brief id", _park_local_commits(root, deadline)
         )
@@ -503,15 +442,7 @@ REBASE_LOCK_WAIT = 30.0  # longest a rejected push waits for the queue lock befo
 
 def _ahead_of_origin(root: pathlib.Path) -> bool:
     """True when the checkout carries commits origin lacks; True too when that cannot be read."""
-    ahead = _git(
-        root,
-        "rev-list",
-        "--count",
-        f"origin/{default_branch(root)}..HEAD",
-        capture_output=True,
-        text=True,
-    )
-    return ahead.returncode != 0 or ahead.stdout.strip() != "0"
+    return _unpushed_count(root) != 0
 
 
 def _push_main(root: pathlib.Path, deadline: Deadline) -> bool:

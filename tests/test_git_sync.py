@@ -484,7 +484,9 @@ def test_a_push_settles_a_brief_origin_filed_further_along_since_the_commit(tmp_
     assert "done/moved.md" in files and "inbox/moved.md" not in files
     assert {f"inbox/unrelated-{n}.md" for n in range(3)} <= set(files)
     assert git(repo, "rev-list", "--count", "origin/main..HEAD").stdout.strip() == "0"
-    assert "parked" not in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "parked" not in out
+    assert "dropped inbox/moved.md" in out  # the late note survives only in history, so say so
 
 
 def test_a_clash_git_cannot_settle_parks_the_commits_and_defers_the_push(
@@ -495,7 +497,7 @@ def test_a_clash_git_cannot_settle_parks_the_commits_and_defers_the_push(
     (other / "done").mkdir(exist_ok=True)
     _push_from_other(other, "done/moved.md", "closed\n")
     (repo / "inbox" / "moved.md").write_text("\nlate note\n")
-    monkeypatch.setattr(git_sync, "_settle_clashes", lambda wt, clashes: False)
+    monkeypatch.setattr(git_sync, "settle_clashes", lambda wt, clashes: False)
 
     assert git_sync.sync_commit_and_push("brief(moved): note", root=repo, ids=["moved"]) is False
 
@@ -505,6 +507,53 @@ def test_a_clash_git_cannot_settle_parks_the_commits_and_defers_the_push(
     assert "inbox/moved.md" not in committed_files(repo, "origin/main")
     parked = git(repo, "ls-remote", "--heads", "origin", branch).stdout.split()[0]
     assert parked == git(repo, "rev-parse", "HEAD").stdout.strip()
+
+
+def test_a_push_settles_an_id_origin_files_in_two_states_down_to_the_furthest(tmp_path):
+    repo = make_repo(tmp_path)
+    other = _clone_other(tmp_path)
+    _push_from_other(other, "ready/triple.md", "ready\n")
+    _push_from_other(other, "in-progress/triple.md", "claimed\n")
+    (repo / "done" / "triple.md").write_text("closed\n")
+
+    assert git_sync.sync_commit_and_push("brief(triple): done", root=repo, ids=["triple"]) is True
+
+    files = committed_files(repo, "origin/main")
+    assert "done/triple.md" in files
+    assert "ready/triple.md" not in files and "in-progress/triple.md" not in files
+
+
+def test_a_push_origin_rejects_after_settling_leaves_no_settle_commit_behind(tmp_path, capsys):
+    repo = make_repo(tmp_path)
+    other = _clone_other(tmp_path)
+    (other / "done").mkdir(exist_ok=True)
+    _push_from_other(other, "done/moved.md", "closed\n")
+    before = git(repo, "ls-remote", "origin", "main").stdout
+    hook = tmp_path / "remote" / "hooks" / "pre-receive"
+    hook.write_text("#!/bin/sh\nexit 1\n")
+    hook.chmod(0o755)
+    (repo / "inbox" / "moved.md").write_text("\nlate note\n")
+
+    assert git_sync.sync_commit_and_push("brief(moved): note", root=repo, ids=["moved"]) is False
+
+    assert "push deferred" in capsys.readouterr().out
+    assert git(repo, "ls-remote", "origin", "main").stdout == before
+    assert "settle duplicate" not in git(repo, "log", "--format=%s").stdout
+
+
+def test_the_standing_alert_starts_one_past_the_threshold_and_when_the_count_is_unreadable():
+    assert git_sync._standing_alert(git_sync.AHEAD_ALERT) == ""
+    assert f"ALERT: {git_sync.AHEAD_ALERT + 1} unpushed" in git_sync._standing_alert(
+        git_sync.AHEAD_ALERT + 1
+    )
+    assert "could not count" in git_sync._standing_alert(None)
+
+
+def test_the_unpushed_count_is_unknown_when_origin_cannot_be_read(tmp_path):
+    repo = make_repo(tmp_path)
+    git(repo, "update-ref", "-d", "refs/remotes/origin/main")
+
+    assert git_sync._unpushed_count(repo) is None
 
 
 def test_a_push_settles_a_brief_local_filed_further_along_than_origin(tmp_path):
