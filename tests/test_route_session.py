@@ -198,12 +198,47 @@ def test_link_session_again_for_the_same_session_changes_nothing(tmp_path, capsy
     assert (desk.root / "tasks.toml").read_text() == before
 
 
+def test_link_session_refuses_a_slug_that_is_a_standing_route_and_leaves_it_alone(tmp_path, capsys):
+    desk, queues = desk_with(tmp_path, CART, targets=["cart"])
+    before = (desk.root / "tasks.toml").read_text()
+
+    assert cli(desk.root, "link-session", "cart", "--session", SESSION) == 1
+
+    assert "already a standing route" in capsys.readouterr().err
+    assert (desk.root / "tasks.toml").read_text() == before
+    assert routes_of(desk.root).find("cart").queue == queues["cart"]
+    assert not (tmp_path / "home" / "queues" / "cart").exists()
+
+
+def test_link_session_refuses_a_slug_another_session_holds_before_making_a_queue(tmp_path, capsys):
+    desk, _ = linked(tmp_path, capsys)
+    capsys.readouterr()
+
+    assert (
+        cli(
+            desk.root,
+            "link-session",
+            "spike",
+            "--session",
+            "other",
+            "--queue",
+            str(tmp_path / "new"),
+        )
+        == 1
+    )
+
+    assert "already a session route" in capsys.readouterr().err
+    assert not (tmp_path / "new").exists()
+
+
 def test_link_session_refuses_a_queue_another_session_owns(tmp_path, capsys):
     desk, _ = linked(tmp_path, capsys)
+    owned = routes_of(desk.root).find("spike").queue
 
-    assert cli(desk.root, "link-session", "spike", "--session", "other") == 1
+    assert cli(desk.root, "link-session", "rival", "--session", "other", "--queue", str(owned)) == 1
 
     assert "is bound to session" in capsys.readouterr().err
+    assert routes_of(desk.root).find("rival") is None
     assert routes_of(desk.root).find("spike").session == SESSION
 
 

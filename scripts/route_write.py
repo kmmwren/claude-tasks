@@ -9,6 +9,7 @@ import pathlib
 import re
 import tomllib
 from collections.abc import Mapping
+from typing import Any
 
 import _toml
 from _concurrency import atomic_write
@@ -71,7 +72,7 @@ def _edited(text: str, project: str, values: Mapping[str, str]) -> str:
 
 def _carries(text: str, project: str, values: Mapping[str, str]) -> bool:
     rows = tomllib.loads(text).get("route", [])
-    row = next((r for r in rows if r.get("project") == project), {})
+    row: Mapping[str, Any] = next((r for r in rows if r.get("project") == project), {})
     return all(row.get(key) == value for key, value in values.items())
 
 

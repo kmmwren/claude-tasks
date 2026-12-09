@@ -17,6 +17,7 @@ from route_deliver import (
     refresh,
     relative_to,
     tagged,
+    untracked,
 )
 from route_state import Refused, RouteRow
 from triage_brief import InboxBrief
@@ -269,7 +270,7 @@ def test_a_gate_naming_an_uncommitted_copy_removes_it_and_the_rest_land(tmp_path
     assert "gate rejected b" in capsys.readouterr().err
 
 
-def test_a_gate_naming_a_copy_by_its_path_from_land_dir_removes_it(tmp_path):
+def test_a_gate_naming_a_copy_by_a_path_to_it_from_land_dir_removes_it(tmp_path):
     queue = tmp_path / "q"
     (copy,) = copies_in(queue, "b.md")
     route = route_to(
@@ -296,7 +297,9 @@ def test_a_gate_naming_no_copy_stops_the_landing_and_keeps_every_copy(tmp_path):
     assert steps_run(tmp_path) == ["gate"]
 
 
-def test_a_gate_that_rejects_every_copy_lands_nothing(tmp_path):
+def test_a_gate_that_rejects_every_copy_lands_nothing_and_does_not_say_the_rest_land(
+    tmp_path, capsys
+):
     copies = copies_in(tmp_path, "a.md", "b.md")
     route = route_to(
         tmp_path, mode=Mode.HOST, gate=names_copies("a.md", "b.md"), land=appends("land")
@@ -306,6 +309,47 @@ def test_a_gate_that_rejects_every_copy_lands_nothing(tmp_path):
 
     assert not any(c.exists() for c in copies)
     assert steps_run(tmp_path) == []
+    err = capsys.readouterr().err
+    assert "gate rejected a" in err and "the rest land" not in err
+
+
+def test_a_gate_that_names_copies_but_fails_for_another_reason_keeps_them_and_reports_it(
+    tmp_path, capsys
+):
+    copies = copies_in(tmp_path, "a.md", "b.md")
+    gate = python_step(
+        "import sys\n"
+        "print('checked ready/a.md ok'); print('checked ready/b.md ok')\n"
+        "print('broken link in docs/index.md'); sys.exit(1)"
+    )
+    route = route_to(tmp_path, mode=Mode.HOST, gate=gate, land=appends("land"))
+
+    assert Host(route).publish(copies, "m") is False
+
+    assert all(c.read_text() == "copy\n" for c in copies)
+    assert steps_run(tmp_path) == []
+    err = capsys.readouterr().err
+    assert "gate failed" in err and "broken link in docs/index.md" in err
+    assert "the rest land" not in err
+
+
+def test_a_git_error_in_the_queues_repository_leaves_every_copy_uncullable(tmp_path, capsys):
+    (copy,) = copies_in(tmp_path, "a.md")
+    git(tmp_path, "init", "-q")
+    (tmp_path / ".git" / "index").write_text("not an index")
+    route = route_to(tmp_path, mode=Mode.HOST, gate=names_copies("a.md"), land=appends("land"))
+
+    assert untracked(tmp_path, [copy]) == []
+    assert Host(route).publish([copy], "m") is False
+
+    assert copy.exists()
+    assert "gate failed" in capsys.readouterr().err
+
+
+def test_a_queue_in_no_repository_has_every_path_uncommitted(tmp_path):
+    (copy,) = copies_in(tmp_path, "a.md")
+
+    assert untracked(tmp_path, [copy]) == [copy]
 
 
 def test_a_copy_git_already_tracks_is_never_removed_by_the_gate(tmp_path):

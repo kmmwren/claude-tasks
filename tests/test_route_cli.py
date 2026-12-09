@@ -2,6 +2,7 @@ import json
 
 import pytest
 import route
+import route_home
 import route_judge
 from route import main
 
@@ -30,6 +31,17 @@ def cart_desk(tmp_path, **routing):
 
 def cli(desk, *argv) -> int:
     return main(list(argv), root=desk.root)
+
+
+def test_the_home_of_a_session_names_the_sync_repo_by_the_shared_toplevel(
+    tmp_path, monkeypatch, capsys
+):
+    desk, cart = cart_desk(tmp_path)
+    monkeypatch.setattr(route_home, "toplevel", lambda _queue: tmp_path / "top")
+
+    assert cli(desk, "which", "cart-api work", "--session", "s1") == 0
+
+    assert out_json(capsys)["sync_repo"] == str(tmp_path / "top")
 
 
 def out_json(capsys) -> dict:

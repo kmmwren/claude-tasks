@@ -2,6 +2,7 @@ import pathlib
 
 import init_queue
 import pytest
+import route_config
 from route_config import Mode, Route, RouteTable, Standing, own_terms, unique_terms
 
 from tests.route_helpers import make_queue, route_block, routing_block
@@ -244,6 +245,22 @@ def test_a_milestone_is_kept_when_the_target_milestones_file_cannot_be_read(tmp_
     route = table_of(tmp_path, route_block("checkout", target, milestone="m9")).routes[0]
 
     assert route.milestone == "m9"
+
+
+@pytest.mark.parametrize("error", [OSError("unreadable"), ValueError("bad value")])
+def test_a_milestone_is_kept_when_reading_the_target_milestones_raises_os_or_value_error(
+    tmp_path, monkeypatch, error
+):
+    target = make_queue(tmp_path, "checkout")
+
+    def unreadable(_queue):
+        raise error
+
+    monkeypatch.setattr(route_config, "milestone_titles", unreadable)
+
+    route = table_of(tmp_path, route_block("checkout", target, milestone="m1")).routes[0]
+
+    assert route.milestone == "m1"
 
 
 def test_commands_expand_a_home_relative_word_and_run_from_land_dir(tmp_path, monkeypatch):

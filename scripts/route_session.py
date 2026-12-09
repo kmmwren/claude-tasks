@@ -66,6 +66,11 @@ def link_session(
         binding_path(session)
     except ValueError as err:
         raise Refused(f"link-session needs --session or CLAUDE_CODE_SESSION_ID: {err}") from err
+    held = desk.table.find(slug)
+    if held and not held.was_linked_by(session):
+        raise Refused(
+            f"{slug} is already a {held.lifecycle} route of {desk.root}; link-session will not repoint it"
+        )
     link = SessionLink(session, (fold_to or desk.root).expanduser().resolve())
     made = session_queue((queue or session_queue_path(slug)).expanduser(), slug, link)
     row = {"queue": str(made), "lifecycle": Lifecycle.SESSION.value, "session": session}

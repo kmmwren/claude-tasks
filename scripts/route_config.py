@@ -100,7 +100,7 @@ def listed_milestone(milestone: str, queue: pathlib.Path, project: str) -> str:
         return ""
     try:
         titles = milestone_titles(queue)
-    except MilestonesError:
+    except (MilestonesError, OSError, ValueError):
         return milestone
     if titles and milestone not in titles:
         warn(
@@ -197,6 +197,12 @@ class Route:
 
     def belongs_to(self, session: str) -> bool:
         return self.lifecycle is Lifecycle.SESSION and bool(session) and self.session == session
+
+    def was_linked_by(self, session: str) -> bool:
+        """True for a session route of `session`, live or folded; a standing route is never one."""
+        return (
+            self.lifecycle is not Lifecycle.STANDING and bool(session) and self.session == session
+        )
 
     def refusal(self) -> str:
         standing = self.status if self.status is not Standing.ACTIVE else self.lifecycle
