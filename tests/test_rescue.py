@@ -155,3 +155,16 @@ def test_a_host_behind_origin_is_advanced_by_level_host(tmp_path):
 
     assert host_land.level_host(host) == (host_land.Standing.BEHIND, Advance(True))
     assert _head(repo) == git(repo, "rev-parse", "origin/main").stdout.strip()
+
+
+def test_a_staged_older_copy_of_a_file_origin_holds_is_cleared_and_the_host_advances(tmp_path):
+    repo, _queue = _host_behind_origin_holding_its_brief(tmp_path)
+    git(repo, "fetch", "-q", "origin")
+    (repo / BRIEF).write_text("older text")
+    git(repo, "add", BRIEF)
+    (repo / BRIEF).write_text("x")
+
+    assert _rescue.advance_or_rescue(repo, "main", _today()).advanced is True
+
+    assert (repo / BRIEF).read_text() == "x"
+    assert git(repo, "status", "--porcelain", "--", BRIEF).stdout == ""

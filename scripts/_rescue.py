@@ -81,7 +81,13 @@ def _blob_in(root: pathlib.Path, sha: str, rel: str) -> str | None:
 
 
 def _discard(root: pathlib.Path, rels: list[str]) -> None:
-    """Return each path to HEAD's version, or delete it when HEAD has none."""
+    """Return each path to HEAD's version, or delete it when HEAD has none.
+
+    The index goes back too: a staged entry would keep `reset --keep` refusing once the file is gone,
+    leaving a deletion on disk that the next land records.
+    """
+    if rels:
+        _run(root, "reset", "-q", "HEAD", "--", *(f":(literal){rel}" for rel in rels))
     in_head = set(_entries(root, "ls-tree", "-r", "-z", "--name-only", "HEAD"))
     for rel in (r for r in rels if r not in in_head):
         (root / rel).unlink(missing_ok=True)

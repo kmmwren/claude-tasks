@@ -27,15 +27,15 @@ import signal
 import subprocess
 import sys
 import tempfile
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 
 from _concurrency import NETWORK_TIMEOUT, repo_lock
 from _credentials import carries_credential
 from _default_branch import default_branch
 from _log_conflict import Rebase
-from _paths import PROJECT_MARKER
+from _paths import PROJECT_MARKER, is_brief
 from _rescue import Advance, advance_or_rescue
-from done_guard import DoneBackstop
+from done_guard import DoneBackstop, scope_of
 
 DEFAULT_MESSAGE = "queue: sync uncommitted briefs"
 WIP_PREFIX = "wip/tasks-"
@@ -72,6 +72,18 @@ def _status_paths(porcelain: str) -> Iterable[str]:
 
 
 @dataclasses.dataclass(frozen=True)
+class Scope:
+    """The briefs (`ids`) and queue-relative `paths` one write names; a land ships only what they cover."""
+
+    ids: tuple[str, ...] = ()
+    paths: tuple[str, ...] = ()
+
+    @property
+    def covers(self) -> Callable[[str], bool]:
+        return scope_of(self.ids, self.paths)
+
+
+@dataclasses.dataclass(frozen=True)
 class HostQueue:
     """A queue directory and the repo that holds it."""
 
@@ -101,8 +113,11 @@ class HostQueue:
     def branch(self) -> str:
         return f"{WIP_PREFIX}{self.slug}"
 
-    def pending(self) -> list[str]:
-        """Host-relative paths under the queue that the host has not recorded: new, changed or gone."""
+    def pending(self, scope: Scope | None = None) -> list[str]:
+        """Host-relative paths under the queue that the host has not recorded: new, changed or gone.
+
+        With a `scope`, only those it covers: another entry staged in the host is not this write's to record.
+        """
         out = _git(
             self.top,
             "status",
@@ -115,23 +130,57 @@ class HostQueue:
         paths = {
             p for p in _status_paths(out) if not pathlib.PurePath(p).name.startswith(STATE_PREFIX)
         }
-        return sorted(paths)
+        return sorted(p for p in paths if scope is None or scope.covers(self._within(p)))
 
-    def return_unsettled_done(self, root: pathlib.Path) -> None:
+    def _within(self, host_rel: str) -> str:
+        """`host_rel` relative to the queue root."""
+        return pathlib.PurePath(host_rel).relative_to(self.rel).as_posix()
+
+    def return_unsettled_done(self, root: pathlib.Path, scope: Scope | None = None) -> None:
         """Send a brief this land would ship into done/ or parked/ without its closing basis or park reason back where it came from."""
-        pending = set(self.pending())
+        pending = set(self.pending(scope))
         DoneBackstop(root).run(lambda rel: (self.rel / rel).as_posix() in pending)
 
-    def shippable(self) -> list[str]:
-        """`pending` less the files that carry a credential, which stay local."""
-        pending = self.pending()
+    def shippable(self, scope: Scope | None = None) -> list[str]:
+        """`pending` less the files that carry a credential, which stay local, and the deletions of a named brief still on disk."""
+        pending = self.pending(scope)
         held = [p for p in pending if self._carries_credential(p)]
         if held:  # a count, not names: the paths come from scanning credential-bearing files
             print(
                 f"  (refused: {len(held)} held back for looking like a credential. "
                 "Left unshipped; `git status` lists them. Remove the secret, then re-sync.)"
             )
-        return [p for p in pending if p not in held]
+        gone = self._vanished_while_present(pending, scope)
+        if gone:
+            print(
+                f"  (held back: {len(gone)} deletion(s) of a named brief that still exists on disk "
+                "under another state. Left unshipped; `git status` lists them.)"
+            )
+        return [p for p in pending if p not in held and p not in gone]
+
+    def _vanished_while_present(self, pending: list[str], scope: Scope | None) -> set[str]:
+        """Pending paths of a named brief that are gone from disk although a copy sits unchanged in another state.
+
+        A move has both halves pending, so only a disappearance with a settled twin is held back.
+        """
+        if scope is None:
+            return set()
+        twins = {p.name for p in self._on_disk_briefs() if self._host_rel(p) not in pending}
+        return {
+            p
+            for p in pending
+            if pathlib.PurePath(p).stem in scope.ids
+            and is_brief(p)
+            and not (self.top / p).exists()
+            and pathlib.PurePath(p).name in twins
+        }
+
+    def _host_rel(self, path: pathlib.Path) -> str:
+        return path.relative_to(self.top).as_posix()
+
+    def _on_disk_briefs(self) -> list[pathlib.Path]:
+        """Every brief file now under the queue."""
+        return [p for p in self.root.glob("*/*.md") if is_brief(p) and p.is_file()]
 
     def _carries_credential(self, rel: str) -> bool:
         try:
@@ -347,12 +396,17 @@ def _locked(root: pathlib.Path, lock_held: bool) -> contextlib.AbstractContextMa
 
 
 def land_host_queue(
-    root: pathlib.Path, message: str = DEFAULT_MESSAGE, *, lock_held: bool = False
+    root: pathlib.Path,
+    message: str = DEFAULT_MESSAGE,
+    *,
+    lock_held: bool = False,
+    scope: Scope | None = None,
 ) -> bool:
     """Ship the queue's pending files to the host's default branch (its wip branch if refused); True when none is left behind.
 
     False means deferred (no host repo, lock held, or a git step failed) and the files stay on disk.
-    `lock_held` means the caller already holds the queue lock, which cannot be taken twice.
+    `lock_held` means the caller already holds the queue lock, which cannot be taken twice. A `scope`
+    limits the land to the briefs and paths a write named; without one every pending file ships.
     """
     queue = HostQueue.of(root)
     if queue is None:
@@ -362,8 +416,8 @@ def land_host_queue(
             print("  (host land deferred: lock held; your files are safe on disk.)")
             return False
         try:
-            queue.return_unsettled_done(root)
-            paths = queue.shippable()
+            queue.return_unsettled_done(root, scope)
+            paths = queue.shippable(scope)
             if paths:
                 _ship(queue, paths, message)
         except LandError as e:

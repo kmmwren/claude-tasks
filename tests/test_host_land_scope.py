@@ -7,6 +7,7 @@ with every untracked file around it: worktree gitlinks, prototype folders, a sib
 import pathlib
 import subprocess
 
+import add_task
 import git_sync
 import pytest
 import transition
@@ -94,3 +95,78 @@ def test_the_sweep_ships_only_the_queues_pending_files_from_a_subdirectory_queue
     assert git_sync.sweep(queue) is True
 
     assert _shipped_since(repo, seed) == [f"A\t{QUEUE_DIR}/.tasks/inbox/fresh.md"]
+
+
+STAGED_ID = "unblock-the-hop"
+
+
+def _host_with_a_staged_unblock(
+    tmp_path: pathlib.Path,
+) -> tuple[pathlib.Path, pathlib.Path, str, str]:
+    """A host whose queue holds a blocked brief another write has `git mv`d to ready/ and edited."""
+    repo = make_repo(tmp_path)
+    queue = make_queue(
+        repo, {BRIEF_ID: {}, STAGED_ID: {"status": "blocked"}}, project_name=QUEUE_DIR
+    )
+    seed = push(repo, "seed the host with its queue")
+    git(repo, "mv", f"{QUEUE_DIR}/.tasks/blocked/{STAGED_ID}.md", f"{QUEUE_DIR}/.tasks/ready/")
+    staged = queue / "ready" / f"{STAGED_ID}.md"
+    staged.write_text(staged.read_text().replace("status: blocked", "status: ready"))
+    return repo, queue, seed, f"{QUEUE_DIR}/.tasks/ready/{STAGED_ID}.md"
+
+
+def test_a_move_records_only_its_own_brief_not_renames_another_write_left_staged(tmp_path):
+    repo, queue, seed, staged_path = _host_with_a_staged_unblock(tmp_path)
+
+    transition.main(["move", BRIEF_ID, "in-progress", "--root", str(queue)])
+
+    assert _shipped_since(repo, seed) == [
+        f"A\t{QUEUE_DIR}/.tasks/in-progress/{BRIEF_ID}.md",
+        f"D\t{QUEUE_DIR}/.tasks/ready/{BRIEF_ID}.md",
+    ]
+    held = git(repo, "status", "--porcelain").stdout
+    assert staged_path in held and f"blocked/{STAGED_ID}.md" in held
+
+
+def test_syncing_a_brief_after_another_writes_land_never_records_it_deleted(tmp_path):
+    repo, queue, seed, staged_path = _host_with_a_staged_unblock(tmp_path)
+
+    transition.main(["move", BRIEF_ID, "in-progress", "--root", str(queue)])
+    git_sync.sync_commit(f"unblock {STAGED_ID}", queue, ids=[STAGED_ID])
+
+    assert (repo / staged_path).is_file()
+    assert [line for line in _shipped_since(repo, seed) if line.startswith("D")] == [
+        f"D\t{QUEUE_DIR}/.tasks/blocked/{STAGED_ID}.md",
+        f"D\t{QUEUE_DIR}/.tasks/ready/{BRIEF_ID}.md",
+    ]
+
+
+def test_a_named_brief_gone_from_disk_beside_an_unchanged_twin_is_not_recorded_deleted(
+    tmp_path, capsys
+):
+    repo, queue, seed = _host_with_subdirectory_queue(tmp_path, queue_ignores_lock=True)
+    twin = queue / "blocked" / f"{BRIEF_ID}.md"
+    twin.write_text("an older copy")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "an older copy filed under blocked/")
+    (queue / "ready" / f"{BRIEF_ID}.md").unlink()
+
+    assert git_sync.sync_commit("sync", queue, ids=[BRIEF_ID]) is git_sync.SyncResult.HOSTED
+
+    assert not any(line.startswith("D") for line in _shipped_since(repo, seed))
+    assert "held back: 1 deletion(s)" in capsys.readouterr().out
+
+
+def test_a_capture_records_exactly_the_captured_brief_while_other_queue_files_are_dirty_or_staged(
+    tmp_path,
+):
+    repo, queue, seed, staged_path = _host_with_a_staged_unblock(tmp_path)
+    (queue / ".triage-alerts.json").write_text("{}")
+    (queue / "ready" / f"{BRIEF_ID}.md").write_text("an unrelated edit")
+
+    add_task.main(["--title", "Capture one thing", "--root", str(queue)])
+
+    brief_dir = f"{QUEUE_DIR}/.tasks"
+    assert _shipped_since(repo, seed) == [f"A\t{brief_dir}/inbox/capture-one-thing.md"]
+    held = git(repo, "status", "--porcelain").stdout
+    assert staged_path in held and ".triage-alerts.json" in held and f"M {brief_dir}/ready" in held
