@@ -127,6 +127,12 @@ def vanish_on_first_read(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_ambient_decisions(_ambient_dir, monkeypatch):
+    """The lint reads recorded decisions; the developer's own must not decide whether a test queue is clean."""
+    monkeypatch.setenv("CLAUDE_DECISIONS_DIR", str(_ambient_dir / "no-decisions"))
+
+
+@pytest.fixture(autouse=True)
 def _no_ambient_github_token(monkeypatch):
     """A tick's child environment would read the developer's ~/.credentials and ask `gh`; a test that wants a token patches its own."""
     import hygiene

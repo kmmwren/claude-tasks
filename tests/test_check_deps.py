@@ -428,3 +428,91 @@ def test_a_done_brief_with_a_ci_real_tenant_criterion_is_left_alone(tmp_path):
     body = VENDOR_BODY + REAL_LINE.replace("from a query on real data", "via a CI job")
     root = make_queue(tmp_path, {"v": {"status": "done", "body": body}})
     assert _vendor_kinds(root) == []
+
+
+DECISION = "2026-12-07-entity-chain-deploys-snowflake-native"
+NOUNS = "**Nouns:** `refresh-entity-chain`, `ECS task`\n"
+
+
+def _decisions(tmp_path, monkeypatch, **files):
+    directory = tmp_path / "decisions"
+    directory.mkdir(exist_ok=True)
+    for name, text in files.items():
+        (directory / f"{name}.md").write_text(text)
+    monkeypatch.setenv("CLAUDE_DECISIONS_DIR", str(directory))
+    return directory
+
+
+def _contradictions(root):
+    return [p for p in check_deps.check(root) if p.kind == "decision-contradiction"]
+
+
+def test_a_brief_naming_a_decisions_nouns_without_citing_it_is_flagged(tmp_path, monkeypatch):
+    _decisions(tmp_path, monkeypatch, **{DECISION: f"# Snowflake-native\n\n{NOUNS}"})
+    stale = "## Goal\n\nAdd a refresh-entity-chain job to the ECS task.\n"
+    root = make_queue(tmp_path, {"stale": {"body": stale}, "clean": {}})
+    [problem] = _contradictions(root)
+    assert problem.brief == "stale"
+    assert problem.detail == (
+        f"names `refresh-entity-chain`, `ECS task` of decision {DECISION} without citing it; "
+        f"update it, or add `Consistent with {DECISION}: <why>`"
+    )
+
+
+def test_a_brief_citing_the_decision_or_already_done_is_not_flagged(tmp_path, monkeypatch):
+    _decisions(tmp_path, monkeypatch, **{DECISION: NOUNS})
+    cited = f"## Goal\n\nConsistent with {DECISION}: no job.\nrefresh-entity-chain\n"
+    named = "## Goal\n\nrefresh-entity-chain\n"
+    root = make_queue(
+        tmp_path, {"cited": {"body": cited}, "old": {"status": "done", "body": named}}
+    )
+    assert _contradictions(root) == []
+
+
+def test_only_a_declared_unsuperseded_decision_binds(tmp_path, monkeypatch):
+    _decisions(
+        tmp_path,
+        monkeypatch,
+        **{
+            "2026-01-01-floor-only": "**Decision:** use `refresh-entity-chain`\n",
+            "2026-01-02-superseded": "**Superseded by:** newer.md\n" + NOUNS,
+        },
+    )
+    root = make_queue(tmp_path, {"b": {"body": "## Goal\n\nrefresh-entity-chain\n"}})
+    assert _contradictions(root) == []
+
+
+def test_a_noun_in_too_many_briefs_names_a_common_tool_and_is_skipped(tmp_path, monkeypatch):
+    _decisions(tmp_path, monkeypatch, **{DECISION: NOUNS})
+    crowd = {f"c{i}": {"body": "## Goal\n\nthe ECS task\n"} for i in range(26)}
+    root = make_queue(tmp_path, {**crowd, "stale": {"body": "## Goal\n\nrefresh-entity-chain\n"}})
+    assert _contradictions(root) == []
+
+
+def test_a_brief_naming_one_noun_is_not_flagged(tmp_path, monkeypatch):
+    _decisions(tmp_path, monkeypatch, **{DECISION: NOUNS})
+    root = make_queue(tmp_path, {"b": {"body": "## Goal\n\nthe refresh-entity-chain job\n"}})
+    assert _contradictions(root) == []
+
+
+@pytest.mark.parametrize("updated", ["2026-12-06", "2026-12-07", "2026-12-09", ""])
+def test_a_two_noun_brief_is_flagged_however_recently_it_was_updated(
+    tmp_path, monkeypatch, updated
+):
+    _decisions(tmp_path, monkeypatch, **{DECISION: NOUNS})
+    body = "## Goal\n\nAdd a refresh-entity-chain job to the ECS task.\n"
+    root = make_queue(tmp_path, {"stale": {"body": body, "updated": updated}})
+    assert [p.brief for p in _contradictions(root)] == ["stale"]
+
+
+def test_a_brief_updated_after_the_decision_is_cleared_by_citing_it(tmp_path, monkeypatch):
+    _decisions(tmp_path, monkeypatch, **{DECISION: NOUNS})
+    body = f"## Goal\n\nConsistent with {DECISION}: no runner. refresh-entity-chain, ECS task.\n"
+    root = make_queue(tmp_path, {"cited": {"body": body, "updated": "2026-12-09"}})
+    assert _contradictions(root) == []
+
+
+def test_a_missing_decisions_directory_reports_nothing(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_DECISIONS_DIR", str(tmp_path / "absent"))
+    root = make_queue(tmp_path, {"b": {"body": "## Goal\n\nrefresh-entity-chain\n"}})
+    assert _contradictions(root) == []

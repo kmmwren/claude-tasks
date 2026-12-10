@@ -24,9 +24,11 @@ def brief_text(
     autonomy: str = "full",
     probed: bool = True,
     deps_declared: str = "",
+    updated: str = "",
     body: str = "## Goal\n\ng\n",
 ) -> str:
     declared = f"deps_declared: {deps_declared}\n" if deps_declared else ""
+    declared += f"updated: {updated}\n" if updated else ""
     items = [i.strip() for i in blocked_by.strip("[]").split(",") if i.strip()]
     probes = "".join(
         f"blocked_probe: {n}: exit 10\n"
