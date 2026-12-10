@@ -66,6 +66,7 @@ def test_binding_decisions_are_the_declared_unsuperseded_ones_by_name(tmp_path):
     write(tmp_path / RECORD, RECORD_TEXT)
     write(tmp_path / "2026-01-01-no-nouns.md", "**Decision:** use `refresh-entity-chain`\n")
     write(tmp_path / "2026-01-02-old.md", "**Superseded by:** newer.md\n" + ENTITY_TEXT)
+    write(tmp_path / "2026-01-03-updated.md", ENTITY_TEXT + "\n## Update 2026-12-10: superseded\n")
     write(tmp_path / "notes.txt", ENTITY_TEXT)
     assert [d.name for d in dc.binding_decisions(tmp_path)] == [ENTITY[:-3], RECORD[:-3]]
 

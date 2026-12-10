@@ -31,7 +31,10 @@ MAX_DOCUMENTS_PER_NOUN = 25
 MIN_NOUNS_PER_DOCUMENT = 2
 RECORD_ID = re.compile(r"^D-\d+")
 STEM_PREFIX = re.compile(r"^(?:\d{4}-\d{2}-\d{2}|D-\d+)-")
-SUPERSEDED_LINE = re.compile(r"^\*\*Superseded by:\*\*", re.I | re.M)
+# A record says it is superseded on a `**Superseded by:**` line or under a heading ending "superseded".
+SUPERSEDED_LINE = re.compile(
+    r"^(?:\*\*Superseded by:\*\*|#{2,}[ \t].*\bsuperseded[ \t]*$)", re.I | re.M
+)
 NOUNS_LINE = re.compile(r"\*\*Nouns:\*\*[ \t]*(.+)", re.I)
 NOUNS_ROW = re.compile(r"^\|[ \t]*Nouns[ \t]*\|[ \t]*(.+?)[ \t]*\|?[ \t]*$", re.I | re.M)
 BACKTICKED = re.compile(r"`([^`\n]+)`")
