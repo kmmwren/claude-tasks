@@ -61,13 +61,6 @@ def test_citations_are_stem_slug_and_record_id():
     assert entity.cite == ENTITY[:-3] and entity.cited_in(f"per {ENTITY[:-3]}")
 
 
-def test_a_bare_lowercase_word_is_a_generic_noun():
-    assert dc.generic_nouns(["legacy", "off", "ECS", "state.db", "entity chain", "ds_x"]) == (
-        "legacy",
-        "off",
-    )
-
-
 def test_binding_decisions_are_the_declared_unsuperseded_ones_by_name(tmp_path):
     write(tmp_path / ENTITY, ENTITY_TEXT)
     write(tmp_path / RECORD, RECORD_TEXT)

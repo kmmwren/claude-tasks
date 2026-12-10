@@ -157,7 +157,7 @@ def _decision_problems(
 ) -> list[Problem]:
     """One finding per brief still to be done and decision whose nouns the brief names without citing it.
 
-    findings_for decides which matches count: no broad noun, two nouns, a brief older than the decision. The
+    findings_for decides which matches count: no broad noun, two nouns, no citation of the decision. The
     detail carries the decision and its nouns, never a line number, so the daily alert keeps one stable key per
     brief and decision.
     """

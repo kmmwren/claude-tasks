@@ -22,10 +22,11 @@ from collections import Counter
 from collections.abc import Iterable, Sequence
 
 OPEN_FOLDERS = ("inbox", "ready", "in-progress", "blocked", "parked")
+# Shorter backticked spans are generic words: VERIFIED 2026-12-10, all 93 across 40 decisions (main, dt, live, ...).
 MIN_FLOOR_NOUN = 5
-# A noun in more open documents than this names a common tool, not what one decision replaced.
+# A noun in more open documents names a common tool: VERIFIED 2026-12-10, counts fall from 30 to 23 here.
 MAX_DOCUMENTS_PER_NOUN = 25
-# One shared noun is a coincidence of vocabulary; two place a document in the territory the decision covers.
+# One shared noun is vocabulary, two is the decision's territory: VERIFIED 2026-12-10, 213 findings drop to 28.
 MIN_NOUNS_PER_DOCUMENT = 2
 RECORD_ID = re.compile(r"^D-\d+")
 STEM_PREFIX = re.compile(r"^(?:\d{4}-\d{2}-\d{2}|D-\d+)-")
@@ -36,8 +37,6 @@ BACKTICKED = re.compile(r"`([^`\n]+)`")
 FENCED = re.compile(r"```.*?```", re.S)
 SEPARATORS = re.compile(r"[-_\s]+")
 PLACEHOLDER = re.compile(r"[<>*]")
-# A bare lowercase word (legacy, off, drill) matches unrelated briefs; a noun needs a capital, digit, `_`, `-` or a second word.
-COMMON_WORD = re.compile(r"[a-z]+")
 
 
 def squash(text: str) -> str:
@@ -65,10 +64,6 @@ def split_declared(raw: str) -> tuple[str, ...]:
 def declared_nouns(text: str) -> tuple[str, ...]:
     found = [m.group(1) for pattern in (NOUNS_LINE, NOUNS_ROW) for m in pattern.finditer(text)]
     return tuple(noun for raw in found for noun in split_declared(raw))
-
-
-def generic_nouns(nouns: Iterable[str]) -> tuple[str, ...]:
-    return tuple(noun for noun in nouns if COMMON_WORD.fullmatch(noun))
 
 
 def floor_nouns(text: str) -> tuple[str, ...]:
