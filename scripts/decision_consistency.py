@@ -15,6 +15,7 @@ queue's open briefs and a decisions directory; a host may build its own corpus (
 
 import argparse
 import dataclasses
+import functools
 import pathlib
 import re
 import sys
@@ -49,10 +50,15 @@ class Phrase:
 
     def __init__(self, text: str) -> None:
         self.text = text
-        self._pattern = re.compile(r"(?<![a-z0-9])" + re.escape(squash(text)) + r"(?![a-z0-9])")
+        self._squashed = squash(text)
+        self._pattern = re.compile(r"(?<![a-z0-9])" + re.escape(self._squashed) + r"(?![a-z0-9])")
 
     def in_text(self, text: str) -> bool:
-        return bool(self._pattern.search(squash(text)))
+        return self.in_squashed(squash(text))
+
+    def in_squashed(self, squashed: str) -> bool:
+        # The leading lookbehind defeats the regex literal-prefix scan, so a substring test rules most text out first.
+        return self._squashed in squashed and bool(self._pattern.search(squashed))
 
 
 def split_declared(raw: str) -> tuple[str, ...]:
@@ -153,8 +159,27 @@ class Document:
     upstream: str | None = None
     retired: bool = False
 
+    @functools.cached_property
+    def lines(self) -> tuple[str, ...]:
+        """The working copy's lines, squashed once rather than for every noun of every decision."""
+        return tuple(squash(line) for line in self.working.splitlines())
+
+    @functools.cached_property
+    def _searchable(self) -> str:
+        return "\n".join(self.lines)
+
+    @functools.cached_property
+    def _citable(self) -> tuple[str, ...]:
+        return tuple(squash(t) for t in (self.working, self.upstream) if t is not None)
+
     def cites(self, decision: Decision) -> bool:
-        return any(decision.cited_in(t) for t in (self.working, self.upstream) if t is not None)
+        return any(c.in_squashed(t) for c in decision.citations() for t in self._citable)
+
+    def first_line(self, noun: Phrase) -> int:
+        """The 1-based line that first names the noun, or 0 when none does."""
+        if not noun.in_squashed(self._searchable):
+            return 0
+        return next((i for i, line in enumerate(self.lines, 1) if noun.in_squashed(line)), 0)
 
 
 class Corpus:
@@ -188,7 +213,7 @@ def matches(decision: Decision, corpus: Corpus) -> list[Finding]:
     found: list[Finding] = []
     for doc in corpus.documents():
         if not (doc.retired or doc.cites(decision)):
-            found += _first_lines(doc.path, doc.working, nouns)
+            found += [Finding(doc.path, n.text, line) for n in nouns if (line := doc.first_line(n))]
     return found
 
 
@@ -206,16 +231,6 @@ def findings_for(decision: Decision, corpus: Corpus) -> list[Finding]:
         if f.noun not in broad:
             by_path.setdefault(f.path, []).append(f)
     return [f for items in by_path.values() if len(items) >= decision.nouns_required for f in items]
-
-
-def _first_lines(path: pathlib.Path, text: str, nouns: Sequence[Phrase]) -> list[Finding]:
-    lines = text.splitlines()
-    out = []
-    for noun in nouns:
-        hit = next((i for i, line in enumerate(lines, 1) if noun.in_text(line)), 0)
-        if hit:
-            out.append(Finding(path, noun.text, hit))
-    return out
 
 
 def broad_nouns(findings: Sequence[Finding]) -> dict[str, int]:
