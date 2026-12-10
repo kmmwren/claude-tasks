@@ -495,17 +495,21 @@ def test_a_brief_naming_one_noun_is_not_flagged(tmp_path, monkeypatch):
     assert _contradictions(root) == []
 
 
-@pytest.mark.parametrize(
-    "updated, flagged",
-    [("2026-12-06", ["stale"]), ("2026-12-07", []), ("2026-12-09", []), ("", ["stale"])],
-)
-def test_a_two_noun_brief_is_flagged_only_when_updated_before_the_decision(
-    tmp_path, monkeypatch, updated, flagged
+@pytest.mark.parametrize("updated", ["2026-12-06", "2026-12-07", "2026-12-09", ""])
+def test_a_two_noun_brief_is_flagged_however_recently_it_was_updated(
+    tmp_path, monkeypatch, updated
 ):
     _decisions(tmp_path, monkeypatch, **{DECISION: NOUNS})
     body = "## Goal\n\nAdd a refresh-entity-chain job to the ECS task.\n"
     root = make_queue(tmp_path, {"stale": {"body": body, "updated": updated}})
-    assert [p.brief for p in _contradictions(root)] == flagged
+    assert [p.brief for p in _contradictions(root)] == ["stale"]
+
+
+def test_a_brief_updated_after_the_decision_is_cleared_by_citing_it(tmp_path, monkeypatch):
+    _decisions(tmp_path, monkeypatch, **{DECISION: NOUNS})
+    body = f"## Goal\n\nConsistent with {DECISION}: no runner. refresh-entity-chain, ECS task.\n"
+    root = make_queue(tmp_path, {"cited": {"body": body, "updated": "2026-12-09"}})
+    assert _contradictions(root) == []
 
 
 def test_a_missing_decisions_directory_reports_nothing(tmp_path, monkeypatch):
