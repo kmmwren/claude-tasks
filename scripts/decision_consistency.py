@@ -139,8 +139,16 @@ def binding_decisions(directory: pathlib.Path) -> list[Decision]:
 
     One that names no nouns has only its backticked floor, which flags too many unrelated documents to report.
     """
-    found = (Decision.from_file(path) for path in sorted(directory.glob("*.md")))
-    return [d for d in found if d.declared and not d.superseded]
+    found = (_readable_decision(path) for path in sorted(directory.glob("*.md")))
+    return [d for d in found if d is not None and d.declared and not d.superseded]
+
+
+def _readable_decision(path: pathlib.Path) -> Decision | None:
+    try:
+        return Decision.from_file(path)
+    except OSError as e:
+        print(f"decision_consistency: skipped unreadable {path}: {e.strerror}", file=sys.stderr)
+        return None
 
 
 @dataclasses.dataclass(frozen=True)

@@ -70,6 +70,13 @@ def test_binding_decisions_are_the_declared_unsuperseded_ones_by_name(tmp_path):
     assert [d.name for d in dc.binding_decisions(tmp_path)] == [ENTITY[:-3], RECORD[:-3]]
 
 
+def test_an_unreadable_decision_is_skipped_with_a_warning(tmp_path, capsys):
+    write(tmp_path / ENTITY, ENTITY_TEXT)
+    (tmp_path / "2026-01-01-a-directory.md").mkdir()
+    assert [d.name for d in dc.binding_decisions(tmp_path)] == [ENTITY[:-3]]
+    assert "skipped unreadable" in capsys.readouterr().err
+
+
 def test_queue_corpus_lists_open_briefs_only(tmp_path):
     root = tmp_path / "queue"
     for folder in ("inbox", "ready", "in-progress", "blocked", "parked", "done"):
