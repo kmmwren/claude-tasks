@@ -31,6 +31,7 @@ sys.path.insert(0, str(SCRIPTS_DIR))
 
 from _concurrency import NETWORK_TIMEOUT, repo_lock  # noqa: E402
 from _paths import resolve_root  # noqa: E402
+from config import require_live  # noqa: E402
 from git_sync import _git, push_now, sync_commit_and_push  # noqa: E402
 from transition import BRIEF_DIRS, _append_log  # noqa: E402
 
@@ -186,7 +187,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("line")
     ap.add_argument("--root", default=None)
     a = ap.parse_args(argv)
-    root = pathlib.Path(a.root) if a.root else resolve_root()
+    root = require_live(pathlib.Path(a.root) if a.root else resolve_root())
     try:
         sha = append_log(a.brief_id, a.line, root)
     except ValueError as e:

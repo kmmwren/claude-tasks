@@ -27,6 +27,7 @@ from collections.abc import Collection, Mapping, Sequence
 
 from _paths import resolve_root
 from class_log import BriefClass, ClassLog, Verdict
+from config import require_live
 from fingerprint import index
 from git_sync import SyncResult, sync_commit
 from headless import TALLY, configured_launch, no_capacity, reset_capacity
@@ -320,6 +321,7 @@ def _apply_routes(opts: Options, report: Report, decisions: Sequence[Decision]) 
     """Hand the router the briefs bound for projects after triage's own commit, then start the land."""
     if not (opts.apply and opts.router):
         return
+    require_live(opts.root)
     for project, ids in routes_by_project(decisions).items():
         if opts.router.apply(project, ids):
             report.routed += ids
@@ -491,7 +493,7 @@ def _tally(report: Report) -> None:
 def main(argv: list[str] | None = None) -> None:
     ap = _parser()
     args = ap.parse_args(argv)
-    root = args.root or resolve_root()
+    root = require_live(args.root or resolve_root())
     if args.command == "reopen":
         return _reopen(ap, args.brief_id, root)
     reset_capacity()  # a latch lasts the process, so queues run in it share one

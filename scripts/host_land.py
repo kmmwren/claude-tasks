@@ -35,6 +35,7 @@ from _default_branch import default_branch
 from _log_conflict import Rebase
 from _paths import PROJECT_MARKER
 from _rescue import Advance, advance_or_rescue
+from config import require_live
 from done_guard import DoneBackstop, Scope, everything
 
 DEFAULT_MESSAGE = "queue: sync uncommitted briefs"
@@ -365,7 +366,7 @@ def land_host_queue(
     False means deferred (no host repo, lock held, or a git step failed) and the files stay on disk.
     `lock_held` means the caller already holds the queue lock, which cannot be taken twice.
     """
-    queue = HostQueue.of(root)
+    queue = HostQueue.of(require_live(root))
     if queue is None:
         return False
     with _locked(root, lock_held) as acquired:
