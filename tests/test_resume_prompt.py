@@ -163,8 +163,9 @@ def test_main_without_a_session_id_exits_with_a_usage_error(
 
 
 def test_an_item_closed_into_an_open_brief_prints_its_action_task_command(
-    tmp_path: pathlib.Path,
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("CLAUDE_TASKS_DIR", str(tmp_path / "default-queue"))
     queue = tmp_path / "q"
     (queue / "ready").mkdir(parents=True)
     (queue / "ready" / "rel-dbt.md").write_text("x")
@@ -208,8 +209,9 @@ def test_a_stale_brief_path_is_re_resolved_and_a_brief_now_in_done_is_skipped(
 
 
 def test_an_item_handed_to_a_brief_id_is_listed_with_that_brief_unless_it_is_done(
-    tmp_path: pathlib.Path,
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("CLAUDE_TASKS_DIR", str(tmp_path / "default-queue"))
     queue = tmp_path / "q"
     _file(queue, "blocked", "waits")
     _file(queue, "ready", "queued")
@@ -229,6 +231,40 @@ def test_an_item_handed_to_a_brief_id_is_listed_with_that_brief_unless_it_is_don
         queue / "ready" / "queued.md",
     ]
     assert handed[0].line().startswith("- waits  (task 1; brief ")
+
+
+def test_a_handoff_recorded_only_as_brief_ids_resolves_through_its_evidence_path(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLAUDE_TASKS_DIR", str(tmp_path / "default-queue"))
+    queue = tmp_path / "q"
+    _file(queue, "ready", "moved-on")
+    filed = str(queue / "inbox" / "moved-on.md")
+    rows = ledger(
+        tmp_path / "tasks",
+        item("1", "completed", brief="moved-on", handed_to="moved-on", evidence=filed),
+    )
+    handed = resume_prompt.handoffs(SID, rows, tmp_path / "projects")
+    assert [h.brief for h in handed] == [queue / "ready" / "moved-on.md"]
+
+
+def test_a_bare_brief_id_with_no_path_is_found_in_the_default_queue_and_a_lost_one_warns(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    default = tmp_path / "default-queue"
+    monkeypatch.setenv("CLAUDE_TASKS_DIR", str(default))
+    _file(default, "blocked", "waiting-brief")
+    rows = ledger(
+        tmp_path / "tasks",
+        item("1", "completed", handed_to="waiting-brief"),
+        item("2", "completed", brief="vanished-brief"),
+        item("3", "completed", handed_to="session_01AbCdEfGh"),
+    )
+    handed = resume_prompt.handoffs(SID, rows, tmp_path / "projects")
+    assert [h.brief for h in handed] == [default / "blocked" / "waiting-brief.md"]
+    assert (
+        capsys.readouterr().err == f"resume_prompt: #2 handed to vanished-brief, not in {default}\n"
+    )
 
 
 def test_open_items_print_before_handoffs(rows: pathlib.Path) -> None:

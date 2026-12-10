@@ -23,13 +23,9 @@ import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from transition import find_brief
+from brief_ref import GATE_BRIEF_ID, BriefRef, absolute_brief
 
 OPEN_STATUSES = ("in_progress", "pending")
-
-# The downstream Stop gate parses brief ids with this shape; one id outside it breaks the whole
-# fan-out line, so such ids are run singly.
-GATE_BRIEF_ID = re.compile(r"[a-z0-9][a-z0-9-]*[a-z0-9]")
 ACTION_TASK = "/claude-tasks:action-task"
 
 HANDED_OFF_SCOPE = "handed-off briefs through the commands below, each other open item"
@@ -136,6 +132,7 @@ class Item:
     blocker: str | None
     agents: tuple[Background, ...] = ()
     handed_to: str | None = None
+    evidence: str | None = None
 
     @classmethod
     def from_json(cls, row: Mapping[str, object]) -> Item:
@@ -149,7 +146,13 @@ class Item:
             _text(meta, "blocker"),
             _backgrounds(meta),
             _text(meta, "handed_to"),
+            _text(meta, "evidence"),
         )
+
+    @property
+    def recorded_brief_path(self) -> pathlib.Path | None:
+        """The first absolute brief path the item recorded, as its brief or its completion evidence."""
+        return absolute_brief(self.brief) or absolute_brief(self.evidence)
 
     @property
     def is_open(self) -> bool:
@@ -176,32 +179,6 @@ class Item:
         return [self.line(), *(a.line() for a in self.agents)]
 
 
-def _absolute_brief(value: str | None) -> pathlib.Path | None:
-    """The value as an absolute `.md` path (a leading ~ expanded), or None for an id or a relative path."""
-    path = pathlib.Path(value).expanduser() if value else None
-    return path if path and path.suffix == ".md" and path.is_absolute() else None
-
-
-@dataclass(frozen=True)
-class BriefRef:
-    """The brief a closed item named, by id, and the queue it was filed in."""
-
-    id: str
-    queue: pathlib.Path
-
-    @classmethod
-    def of(cls, item: Item) -> BriefRef | None:
-        """handed_to is a brief path or a bare id; an id is looked up in the queue of the item's own brief."""
-        target, filed = _absolute_brief(item.handed_to), _absolute_brief(item.brief)
-        if target:
-            return cls(target.stem, target.parent.parent)
-        return cls(item.handed_to or filed.stem, filed.parent.parent) if filed else None
-
-    def locate(self) -> pathlib.Path | None:
-        """Where the brief sits now: its recorded folder goes stale as it moves through the queue."""
-        return find_brief(self.id, self.queue)
-
-
 @dataclass(frozen=True)
 class Handoff:
     """A completed ledger item whose work now lives in an open queue brief."""
@@ -211,8 +188,16 @@ class Handoff:
 
     @classmethod
     def from_item(cls, item: Item) -> Handoff | None:
-        ref = BriefRef.of(item) if item.status == "completed" else None
+        ref = (
+            BriefRef.of(item.handed_to, item.recorded_brief_path, item.brief)
+            if item.status == "completed"
+            else None
+        )
         found = ref.locate() if ref else None
+        if ref and ref.names_a_brief and not found:
+            print(
+                f"resume_prompt: #{item.id} handed to {ref.id}, not in {ref.queue}", file=sys.stderr
+            )
         return cls(found, item.subject) if found and found.parent.name != "done" else None
 
     def line(self) -> str:
