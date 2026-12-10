@@ -66,8 +66,37 @@ def test_binding_decisions_are_the_declared_unsuperseded_ones_by_name(tmp_path):
     write(tmp_path / RECORD, RECORD_TEXT)
     write(tmp_path / "2026-01-01-no-nouns.md", "**Decision:** use `refresh-entity-chain`\n")
     write(tmp_path / "2026-01-02-old.md", "**Superseded by:** newer.md\n" + ENTITY_TEXT)
+    write(tmp_path / "2026-01-03-updated.md", ENTITY_TEXT + "\n## Update 2026-12-10: superseded\n")
     write(tmp_path / "notes.txt", ENTITY_TEXT)
     assert [d.name for d in dc.binding_decisions(tmp_path)] == [ENTITY[:-3], RECORD[:-3]]
+
+
+@pytest.mark.parametrize(
+    "marker",
+    [
+        "**Superseded by:** 2026-01-02-newer.md",
+        "## Superseded",
+        "## Update 2026-12-10: superseded",
+        "## Superseded by D-12",
+        "### Superseded (2026-12-10).",
+    ],
+)
+def test_a_record_that_retires_itself_is_superseded(marker):
+    assert dc.Decision.from_text(ENTITY, f"{ENTITY_TEXT}\n{marker}\n").superseded
+
+
+@pytest.mark.parametrize(
+    "marker",
+    [
+        "## Not superseded",
+        "## What this superseded",
+        "## Update 2026-12-10: no longer superseded",
+        "# Superseded approaches compared",
+        "```\n## Superseded\n```",
+    ],
+)
+def test_a_record_that_only_mentions_supersession_still_binds(marker):
+    assert not dc.Decision.from_text(ENTITY, f"{ENTITY_TEXT}\n{marker}\n").superseded
 
 
 def test_an_unreadable_decision_is_skipped_with_a_warning(tmp_path, capsys):
