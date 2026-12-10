@@ -19,6 +19,7 @@ class ReportKind(enum.Enum):
     CLAIMED = "claimed"
     NOT_CLAIMED = "not-claimed"
     SPAWN_FAILED = "spawn-failed"
+    BUDGET_REFUSED = "budget-refused"
     HYGIENE_FAILED = "hygiene-failed"
     HYGIENE_LAPSED = "hygiene-lapsed"
     HYGIENE_REFUSED = "hygiene-refused"

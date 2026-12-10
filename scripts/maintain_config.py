@@ -8,7 +8,13 @@ maintain_config.py: the `[maintain]` table of tasks.toml, read into typed settin
   max_attempts = 3
   hygiene_interval_minutes = 240
   deterministic_interval_minutes = 30   # the no-Claude hygiene phase; defaults to hygiene_interval_minutes
-  run_args = ["--dangerously-skip-permissions"]
+  run_args = ["--dangerously-skip-permissions"]   # add "--output-format json", "--max-turns N", "--model X" to record and bound cost
+  claim_ready = false                   # true: also claim ready/ briefs whose `autonomy` is exactly `full`
+  max_runs_per_day = 48                 # runs started per local day, wake and ready together; absent means no cap
+  claim_spacing_minutes = 30            # least gap between two claims; absent means none
+  pressure_file = "~/.cache/pressure.json"   # JSON with a `pressure` field; absent means no check
+  pressure_allowed = ["normal"]         # the `pressure` values that let a claim through
+  stop_files = ["~/.claude/STOP"]       # any that exists is a kill switch; absent means none
   [maintain.laptop]
   interval_minutes = 5
   [maintain.cloud]
@@ -24,7 +30,9 @@ import _compat  # noqa: F401  - version guard; must run before the imports and a
 import dataclasses
 import datetime as dt
 import enum
+import math
 import os
+import pathlib
 from collections.abc import Callable, Mapping
 from typing import Any, TypeVar
 
@@ -49,6 +57,28 @@ DEFAULT_MAX_ATTEMPTS = 3
 DEFAULT_HYGIENE_INTERVAL_MINUTES = 240.0
 # The coordinator's own headless runs of action-task use the same flag.
 DEFAULT_RUN_ARGS = ("--dangerously-skip-permissions",)
+DEFAULT_PRESSURE_ALLOWED = ("normal",)
+
+
+@dataclasses.dataclass(frozen=True)
+class BudgetSettings:
+    """What a claim must stay inside; the defaults refuse nothing."""
+
+    max_runs_per_day: int | None = None
+    claim_spacing: dt.timedelta = dt.timedelta(0)
+    pressure_file: pathlib.Path | None = None
+    pressure_allowed: tuple[str, ...] = DEFAULT_PRESSURE_ALLOWED
+    stop_files: tuple[pathlib.Path, ...] = ()
+
+    @classmethod
+    def from_table(cls, table: Mapping[str, Any]) -> "BudgetSettings":
+        return cls(
+            _cap(table, "max_runs_per_day"),
+            dt.timedelta(minutes=_non_negative(table, "claim_spacing_minutes", 0)),
+            next(iter(_paths(table, "pressure_file")), None),
+            _words(table, "pressure_allowed", DEFAULT_PRESSURE_ALLOWED),
+            _paths(table, "stop_files"),
+        )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -66,6 +96,8 @@ class MaintainSettings:
     run_args: tuple[str, ...]
     hygiene_interval: dt.timedelta = dt.timedelta(minutes=DEFAULT_HYGIENE_INTERVAL_MINUTES)
     deterministic_interval: dt.timedelta = dt.timedelta(minutes=DEFAULT_HYGIENE_INTERVAL_MINUTES)
+    claim_ready: bool = False
+    budget: BudgetSettings = BudgetSettings()
 
     @classmethod
     def load(cls, root: str | os.PathLike[str]) -> "MaintainSettings":
@@ -80,6 +112,8 @@ class MaintainSettings:
             _words(table, "run_args", DEFAULT_RUN_ARGS),
             dt.timedelta(minutes=hygiene),
             dt.timedelta(minutes=_positive(table, "deterministic_interval_minutes", hygiene)),
+            _flag(table, "claim_ready"),
+            BudgetSettings.from_table(table),
         )
 
 
@@ -111,6 +145,25 @@ def _words(table: Mapping[str, Any], key: str, default: tuple[str, ...]) -> tupl
     if not isinstance(value, list | tuple) or not all(isinstance(v, str) for v in value):
         return _bad(key, value, default)
     return tuple(value)
+
+
+def _cap(table: Mapping[str, Any], key: str) -> int | None:
+    """A whole-number ceiling; absent, or invalid (which warns), means no ceiling."""
+    return math.ceil(_positive(table, key, 0)) or None if key in table else None
+
+
+def _flag(table: Mapping[str, Any], key: str) -> bool:
+    value = table.get(key, False)
+    return value if isinstance(value, bool) else _bad(key, value, False)
+
+
+def _paths(table: Mapping[str, Any], key: str) -> tuple[pathlib.Path, ...]:
+    """Paths from a string or a list of strings, `~` expanded; a bad value warns and gives none."""
+    value = table.get(key, ())
+    words = (value,) if isinstance(value, str) else value
+    if not isinstance(words, list | tuple) or not all(isinstance(w, str) and w for w in words):
+        return _bad(key, value, ())
+    return tuple(pathlib.Path(w).expanduser() for w in words)
 
 
 def _tier_settings(tier: Tier, table: Mapping[str, Any]) -> TierSettings:

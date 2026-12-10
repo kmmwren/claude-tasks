@@ -157,3 +157,20 @@ def test_the_deterministic_interval_defaults_to_the_hygiene_interval_and_can_dif
     assert settings.hygiene_interval == dt.timedelta(minutes=90)
     (tmp_path / "tasks.toml").write_text("[maintain]\ndeterministic_interval_minutes = 0\n")
     assert MaintainSettings.load(tmp_path).deterministic_interval == dt.timedelta(hours=4)
+
+
+def test_the_ledger_lists_when_each_run_started(tmp_path):
+    ledger = RunLedger(tmp_path)
+    assert ledger.started() == []
+    ledger.record(RunKey("b1", "probe", 0), "laptop@h:1", AT)
+    ledger.record(RunKey("b2", "ready", 0), "laptop@h:1", AT + FIVE)
+    assert sorted(ledger.started()) == [AT, AT + FIVE]
+
+
+@pytest.mark.parametrize("body", ["not json", "{}", "[]"])
+def test_an_unreadable_run_record_is_not_counted_and_warns(tmp_path, capsys, body):
+    ledger = RunLedger(tmp_path)
+    ledger.record(RunKey("b1", "probe", 0), "laptop@h:1", AT)
+    (tmp_path / "maintain/runs/bad.json").write_text(body)
+    assert ledger.started() == [AT]
+    assert "ignoring unreadable" in capsys.readouterr().err

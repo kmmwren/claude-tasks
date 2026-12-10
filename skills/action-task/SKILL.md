@@ -87,7 +87,9 @@ Execute against the success criteria using the right approach (TDD for code, etc
 
   Then re-pick. Interactive session: name that brief to the user and offer to continue into it.
   Headless session: continue straight into it with `action-task <id>`; stop only when the line
-  says nothing is runnable.
+  says nothing is runnable. Exception: when `$CLAUDE_ANY_CALLER` is `claude-tasks-maintain`, the
+  run was started by `maintain` for this one brief; stop here and do not chain, because each
+  maintain run is budgeted and a chained brief would bypass that budget.
 
   Then record what shipped, so the roll-up's shipped list says it in the project's own words:
   ```bash

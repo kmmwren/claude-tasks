@@ -31,7 +31,7 @@ from git_sync import scratch_worktree
 from maintain_state import RunLedger
 from origin_push import lost_race
 from transition import find_brief, move_brief, set_frontmatter_fields
-from wake import RunKey, Wake
+from wake import READY_TRIGGER, RunKey, Wake
 
 LEASE_HOLDER = "lease_holder"
 LEASE_EXPIRES = "lease_expires"
@@ -200,12 +200,21 @@ class Claimer:
             if held is None or held.live(now, self.ttl):
                 raise ClaimLost(f"{target.brief_id} holds a live lease on origin")
             return held.renewed(self.holder, now, self.ttl)
-        wake = Wake.parse(target.brief_id, text)
-        if wake is None or wake.key != target.key:
-            raise ClaimLost(f"the wake of {target.brief_id} changed on origin")
+        self._check_unchanged(target, text)
         if RunLedger(wt).has(target.key):
             raise ClaimLost(f"wake {target.key} already ran")
         return Lease.first(self.holder, now, self.ttl)
+
+    @staticmethod
+    def _check_unchanged(target: Target, text: str) -> None:
+        """A wake brief must still carry its wake; a ready one must still be `autonomy: full`."""
+        if target.key.trigger == READY_TRIGGER:
+            if fm(text).get("autonomy") != "full":
+                raise ClaimLost(f"{target.brief_id} is no longer autonomy: full on origin")
+            return
+        wake = Wake.parse(target.brief_id, text)
+        if wake is None or wake.key != target.key:
+            raise ClaimLost(f"the wake of {target.brief_id} changed on origin")
 
     def _commit(self, wt: pathlib.Path, target: Target) -> None:
         _git(wt, "add", "-A")

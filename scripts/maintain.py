@@ -7,7 +7,9 @@ maintain.py: the one entry point that wakes due briefs, whatever triggers it.
 A tick reads its tier's last-run record and exits at once while it is younger than the tier's
 interval. Otherwise it finds the briefs that are due (`not_before` passed or `wake_probe` clear),
 skips those its tier cannot serve (`needs:`), claims each with a git-pushed lease, hands the claimed
-brief to a detached headless run through the launcher, and records the tick. A LaunchAgent, a cloud
+brief to a detached headless run through the launcher, and records the tick. With `claim_ready = true`
+it also claims ready/ briefs marked `autonomy: full`, best first. Every claim first passes the budget
+(`maintain_budget.py`); a refusal is recorded as a `budget-refused` line and nothing is claimed. A LaunchAgent, a cloud
 routine or a person can call it; nothing here assumes the laptop.
 
 `--skip-if-fresh` widens that check to every tier's record, so a cloud routine stands down while the
@@ -28,11 +30,12 @@ import argparse
 import dataclasses
 import datetime as dt
 import functools
+import itertools
 import os
 import pathlib
 import socket
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 
 from _paths import require_queue, resolve_root, warn
 from claim import IN_PROGRESS, Claim, Claimer, Lease, Target
@@ -40,11 +43,15 @@ from deps import Brief, brief_id, done_ids, fm, read_briefs, unmet
 from headless import Launch, ScriptLaunch, launcher_script, rank_table, spawn_detached
 from hygiene import Engine, Hygiene, HygieneResult
 from hygiene_lease import HygieneLeaser
+from maintain_budget import Budget, CapacityCheck
+from maintain_capacity import has_capacity, switch_home
 from maintain_config import MaintainSettings, Tier
 from maintain_report import Report, ReportKind
 from maintain_state import LastRun, RunLedger
 from picks import state_dir
-from wake import Due, MalformedWake, ProbeRunner, Reading, Wake
+from prioritise import rank
+from readiness import brief_missing_fields
+from wake import Due, MalformedWake, ProbeRunner, Reading, RunKey, Wake, ready_key
 
 WAKE_FOLDERS = ("ready", "inbox")
 CALLER = "claude-tasks-maintain"
@@ -67,7 +74,14 @@ class Candidate:
     """A brief this tier may claim now."""
 
     target: Target
-    wake: Wake
+    wake: Wake | None = None  # None: a ready brief with no wake, claimed under the ready source
+
+    @property
+    def reason(self) -> str:
+        ident = self.target.brief_id
+        if self.wake is None:
+            return f"brief {ident} is ready and marked `autonomy: full`"
+        return f"the wake {self.target.key} of brief {ident} is due"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -176,6 +190,35 @@ class Scanner:
 
 
 @dataclasses.dataclass
+class ReadySource:
+    """Ready briefs a tick may claim without a wake: `autonomy` exactly `full`, ready by the readiness gate, deps met, best first."""
+
+    root: pathlib.Path
+
+    def candidates(self, now: dt.datetime) -> Iterator[Candidate]:
+        try:
+            ranked = rank(self.root, today=now.astimezone().date())
+        except (OSError, ValueError) as e:
+            warn(f"cannot rank ready/ ({e}); no ready brief is claimed this tick", "maintain")
+            return
+        for row in ranked:
+            if row["_actionable"]:
+                yield from self._candidate(row["id"], self.root / "ready" / row["_file"])
+
+    def _candidate(self, ident: str, path: pathlib.Path) -> Iterator[Candidate]:
+        try:
+            text = path.read_text()
+            key = ready_key(ident, fm(text))
+            if Wake.parse(ident, text) is None and self._claimable(key, text):
+                yield Candidate(Target(ident, "ready", key))
+        except (OSError, MalformedWake) as e:
+            warn(f"skipping {path.name}: {e}", "maintain")
+
+    def _claimable(self, key: RunKey, text: str) -> bool:
+        return not brief_missing_fields(text) and not RunLedger(self.root).has(key)
+
+
+@dataclasses.dataclass
 class Maintainer:
     """One tier's tick over one queue."""
 
@@ -189,6 +232,7 @@ class Maintainer:
     claimer: Claimer | None = None
     launch: Launch | None = None
     engine: Engine | None = None
+    capacity: CapacityCheck = has_capacity
 
     def tick(self) -> TickResult:
         """Run one tick, wake step then hygiene; returns at once, touching nothing, while the tier's last run is fresh."""
@@ -249,16 +293,33 @@ class Maintainer:
                 "maintain",
             )
         scanner = Scanner(self.root, self.settings, self.tier, self.probe or ProbeRunner(self.root))
-        claimed, reports = self._claim_and_run(claimer, launch, list(scanner.candidates(now)), now)
+        due = list(
+            scanner.candidates(now)
+        )  # eager: the scan's reports are wanted even when no claim is allowed
+        claimed, reports = self._claim_and_run(
+            claimer, launch, itertools.chain(due, self._ready(now)), now
+        )
         return TickResult(True, tuple(claimed), (*scanner.reports, *reports))
 
+    def _ready(self, now: dt.datetime) -> Iterator[Candidate]:
+        """Pulled lazily, so ranking ready/ is skipped when the budget refuses or the wakes fill the tick."""
+        if self.settings.claim_ready:
+            yield from ReadySource(self.root).candidates(now)
+
+    def _budget(self) -> Budget:
+        return Budget.build(self.root, self.settings.budget, switch_home(), self.capacity)
+
     def _claim_and_run(
-        self, claimer: Claimer, launch: Launch, candidates: list[Candidate], now: dt.datetime
+        self, claimer: Claimer, launch: Launch, candidates: Iterable[Candidate], now: dt.datetime
     ) -> tuple[list[str], list[Report]]:
         claimed: list[str] = []
         reports: list[Report] = []
-        for candidate in candidates:
-            if len(claimed) >= self.settings.max_claims:
+        budget, pending = self._budget(), iter(candidates)
+        while len(claimed) < self.settings.max_claims:
+            if refusal := budget.refusal(now):
+                reports.append(Report(ReportKind.BUDGET_REFUSED, "claims", refusal))
+                break
+            if (candidate := next(pending, None)) is None:
                 break
             claim = claimer.claim(candidate.target, now)
             report = self._after_claim(candidate, claim, launch)
@@ -292,8 +353,8 @@ class Maintainer:
 
 def _context(candidate: Candidate) -> str:
     return (
-        f"This run was started by `maintain` because the wake {candidate.target.key} of brief "
-        f"{candidate.target.brief_id} is due; the brief is already claimed and sits in in-progress/. "
+        f"This run was started by `maintain` because {candidate.reason}; "
+        "the brief is already claimed and sits in in-progress/. "
         "Do the brief, then move it to done/ (or back with a log line saying what is left)."
     )
 

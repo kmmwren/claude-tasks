@@ -9,12 +9,13 @@ import pytest
 from _concurrency import repo_lock
 from claim import Claim, Lease, Outcome, Target
 from deps import fm
-from wake import RunKey, Wake
+from wake import READY_TRIGGER, RunKey, Wake, ready_key
 
 from tests.maintain_helpers import (
     NOW,
     PAST,
     add_brief,
+    add_ready,
     claimer_for,
     origin_files,
     origin_head,
@@ -317,3 +318,24 @@ def test_a_busy_queue_lock_warns_and_leaves_the_checkout_where_it_was(
     assert "queue lock is busy" in capsys.readouterr().err
     assert not (clone_b / "ready" / "b1.md").exists()
     assert claimer_for(clone_b, "b").refresh() and (clone_b / "ready" / "b1.md").exists()
+
+
+def test_a_ready_brief_is_claimed_under_its_ready_key_without_a_wake(tmp_path):
+    clone = queue_repo(tmp_path)
+    add_ready(clone, "b1")
+    key = ready_key("b1", {})
+    assert key == RunKey("b1", READY_TRIGGER, 0)
+    assert claimer_for(clone, "laptop@h:1").claim(Target("b1", "ready", key), NOW).won
+    assert "in-progress/b1.md" in origin_files(clone)
+
+
+def test_a_ready_claim_is_lost_when_origin_no_longer_says_autonomy_full(tmp_path):
+    clone = queue_repo(tmp_path)
+    add_ready(clone, "b1")
+    other = second_clone(tmp_path)
+    path = other / "ready" / "b1.md"
+    path.write_text(path.read_text().replace("autonomy: full", "autonomy: supervised"))
+    git(other, "commit", "-qam", "needs a person")
+    git(other, "push", "-q", "origin", "main")
+    result = claimer_for(clone, "laptop@h:1").claim(Target("b1", "ready", ready_key("b1", {})), NOW)
+    assert result.outcome is Outcome.LOST and "no longer autonomy: full" in result.detail

@@ -35,6 +35,8 @@ LAPTOP = "laptop"
 # `[maintain.<tier>] capabilities = ["*"]` declares a tier that serves every `needs:`.
 EVERYTHING = "*"
 PROBE_TRIGGER = "probe"
+# A ready brief with no wake runs once per `wake_generation`, under this trigger.
+READY_TRIGGER = "ready"
 
 Shell = Callable[[str, pathlib.Path], "subprocess.CompletedProcess[str]"]
 
@@ -122,6 +124,11 @@ def _generation(fields: Mapping[str, str]) -> int:
         return int(raw) if raw else 0
     except ValueError:
         raise MalformedWake(f"wake_generation: {raw!r} is not a whole number") from None
+
+
+def ready_key(brief_id: str, fields: Mapping[str, str]) -> RunKey:
+    """The run key of a ready brief that has no wake; raises MalformedWake on a bad `wake_generation`."""
+    return RunKey(brief_id, READY_TRIGGER, _generation(fields))
 
 
 def _needs(fields: Mapping[str, str]) -> tuple[str, ...]:

@@ -20,10 +20,37 @@ FUTURE = "2026-11-30"
 Spawned = list[tuple[Sequence[str], dict[str, str]]]
 
 
+READY_BODY = "## Goal\n\nDo it.\n\n## Context\n\nWhy.\n\n## Success criteria\n\n- [ ] It is done\n"
+
+
+def with_fields(text: str, fields: dict[str, str]) -> str:
+    extra = "".join(f"{key}: {value}\n" for key, value in fields.items())
+    return text.replace("\n---\n\n", f"\n{extra}---\n\n", 1)
+
+
 def wake_brief(brief_id: str, **fields: str) -> str:
     """A ready brief whose frontmatter also carries `fields`."""
-    extra = "".join(f"{key}: {value}\n" for key, value in fields.items())
-    return brief_text(brief_id).replace("\n---\n\n", f"\n{extra}---\n\n", 1)
+    return with_fields(brief_text(brief_id), fields)
+
+
+def ready_brief(
+    brief_id: str,
+    autonomy: str | None = "full",
+    body: str = READY_BODY,
+    importance: str = "3",
+    blocked_by: str = "[]",
+    **fields: str,
+) -> str:
+    """A brief that passes the readiness gate; a falsy `autonomy` leaves the field out altogether."""
+    text = brief_text(
+        brief_id,
+        body=body,
+        autonomy=autonomy or "full",
+        importance=importance,
+        blocked_by=blocked_by,
+    )
+    text = text if autonomy else text.replace("autonomy: full\n", "", 1)
+    return with_fields(text, fields)
 
 
 def push_all(clone: pathlib.Path, message: str) -> None:
@@ -46,6 +73,14 @@ def add_brief(
     """Write the brief into `folder` and publish it."""
     path = clone / folder / f"{brief_id}.md"
     path.write_text(wake_brief(brief_id, **fields))
+    push_all(clone, f"add {brief_id}")
+    return path
+
+
+def add_ready(clone: pathlib.Path, brief_id: str, **kwargs: str | None) -> pathlib.Path:
+    """Write a readiness-passing brief into ready/ and publish it."""
+    path = clone / "ready" / f"{brief_id}.md"
+    path.write_text(ready_brief(brief_id, **kwargs))  # type: ignore[arg-type]
     push_all(clone, f"add {brief_id}")
     return path
 
@@ -112,6 +147,7 @@ def maintainer(
         "spawn": recording_spawn(spawned),
         "launch": ScriptLaunch("/stub/claude-any.sh"),
         "engine": idle_engine(clone, now),
+        "capacity": lambda home, at: True,
         **overrides,
     }
     settings = wiring.pop("settings", None) or settings_for(clone)

@@ -92,3 +92,16 @@ class RunLedger:
         body = {"key": str(key), "holder": holder, "at": at.isoformat()}
         atomic_write(self.path(key), json.dumps(body, indent=2) + "\n")
         return self.path(key)
+
+    def started(self) -> list[dt.datetime]:
+        """When each recorded run was claimed; a file that cannot be read is not counted (and warns)."""
+        runs = (self.root / RUNS_DIR).glob("*.json")
+        return [at for path in sorted(runs) if (at := self._claimed_at(path)) is not None]
+
+    @staticmethod
+    def _claimed_at(path: pathlib.Path) -> dt.datetime | None:
+        try:
+            return dt.datetime.fromisoformat(json.loads(path.read_text())["at"])
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            warn(f"ignoring unreadable {path} ({e})", "maintain")
+            return None
