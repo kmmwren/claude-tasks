@@ -32,6 +32,8 @@ import tomllib
 from collections.abc import Mapping
 
 TASK_DIRS = ("inbox", "ready", "in-progress", "blocked", "done", "parked")
+# The same states in the order a brief moves through them; `done` is last, so the later dir is the further along.
+LIFECYCLE = ("inbox", "ready", "in-progress", "blocked", "parked", "done")
 ENV_VAR = "CLAUDE_TASKS_DIR"
 SESSION_ENV = "CLAUDE_CODE_SESSION_ID"
 SESSIONS_ENV = "CLAUDE_TASKS_SESSIONS"

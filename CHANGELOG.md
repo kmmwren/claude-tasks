@@ -3,6 +3,12 @@
 ## Unreleased
 
 ### Fixed
+- **A brief id filed in two state dirs no longer strands the queue's pushes.** `git_sync` used to refuse the
+  whole push and park every local commit on `wip/queue-sync-*` when origin held a brief id in another state
+  dir, then hit the same clash each sweep until the checkout was 158 commits ahead. It now rebases first,
+  keeps the furthest state by `LIFECYCLE` order, commits the removal of the earlier copy, and pushes; only
+  clashes within one queue root count, so a project queue's twin id is left alone. A deferred push with more
+  than 20 unpushed commits adds an `ALERT:` line.
 - **CI's mutation gate runs in minutes, not 70 to 100.** mutmut 3 runs only the tests that reach
   each mutated function, where mutmut 2 re-ran the whole suite per mutant; its config moves from
   `setup.cfg` to `[tool.mutmut]` and the job drops its Python 3.12 pin. The test job runs pytest

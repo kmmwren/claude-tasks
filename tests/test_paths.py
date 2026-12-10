@@ -284,3 +284,9 @@ def test_session_queue_path_reads_the_process_environment_when_given_none(tmp_pa
     monkeypatch.setenv(_paths.HOME_ENV, str(tmp_path / "home"))
 
     assert _paths.session_queue_path("spike") == tmp_path / "home" / "queues" / "spike"
+
+
+def test_lifecycle_orders_every_state_dir_exactly_once():
+    assert sorted(_paths.LIFECYCLE) == sorted(_paths.TASK_DIRS)
+    assert _paths.LIFECYCLE.index("inbox") < _paths.LIFECYCLE.index("done")
+    assert _paths.LIFECYCLE[-1] == "done"
