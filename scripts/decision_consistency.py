@@ -31,9 +31,10 @@ MAX_DOCUMENTS_PER_NOUN = 25
 MIN_NOUNS_PER_DOCUMENT = 2
 RECORD_ID = re.compile(r"^D-\d+")
 STEM_PREFIX = re.compile(r"^(?:\d{4}-\d{2}-\d{2}|D-\d+)-")
-# A record says it is superseded on a `**Superseded by:**` line or under a heading ending "superseded".
+# A record retires itself on a `**Superseded by:**` line or a heading opening with "Superseded", optionally
+# after "Update <date>:"; a heading that only mentions the word, or a fenced example, does not.
 SUPERSEDED_LINE = re.compile(
-    r"^(?:\*\*Superseded by:\*\*|#{2,}[ \t].*\bsuperseded[ \t]*$)", re.I | re.M
+    r"^(?:\*\*Superseded by:\*\*|#{2,}[ \t]+(?:Update\b[^:\n]*:[ \t]*)?Superseded\b)", re.I | re.M
 )
 NOUNS_LINE = re.compile(r"\*\*Nouns:\*\*[ \t]*(.+)", re.I)
 NOUNS_ROW = re.compile(r"^\|[ \t]*Nouns[ \t]*\|[ \t]*(.+?)[ \t]*\|?[ \t]*$", re.I | re.M)
@@ -103,7 +104,7 @@ class Decision:
             return cls(stem, unique(override), True)
         named = declared_nouns(text)
         nouns = unique([*named, *floor_nouns(text)])
-        return cls(stem, nouns, bool(named), bool(SUPERSEDED_LINE.search(text)))
+        return cls(stem, nouns, bool(named), bool(SUPERSEDED_LINE.search(FENCED.sub("", text))))
 
     @classmethod
     def from_file(cls, path: pathlib.Path, override: Sequence[str] = ()) -> "Decision":
