@@ -405,24 +405,34 @@ def find_successor(successor: str, root: pathlib.Path) -> pathlib.Path | None:
     return None if target is None else find_brief(ref.id, target)
 
 
-def _require_resolvable(brief_id: str, successor_ids: list[str], root: pathlib.Path) -> None:
-    """Refuse a `<queue>:<id>` successor naming an unknown or ambiguous queue or a missing brief, listing the known queues."""
+def _unresolved_successor(brief_id: str, ref: QueueRef, root: pathlib.Path) -> ValueError:
     roots = known_roots(root)
-    refs = (QueueRef.parse(sid) for sid in dict.fromkeys(successor_ids))
-    problems = [p for ref in refs if ref and (p := ref_problem(ref, roots))]
-    if problems:
-        known = ", ".join(sorted({queue_name(r) for r in roots}))
-        raise ValueError(
-            f"unresolved successor(s): {'; '.join(problems)}; known queues: {known}; "
-            f"{brief_id!r} was NOT moved"
-        )
+    known = ", ".join(sorted({queue_name(r) for r in roots}))
+    why = ref_problem(ref, roots) or f"{ref}: no such brief"
+    return ValueError(
+        f"unresolved successor: {why}; known queues: {known}; {brief_id!r} was NOT moved"
+    )
 
 
-def _supersede(brief_id: str, text: str, successor_ids: list[str], root: pathlib.Path) -> str:
-    """Require every successor to be a live brief, then tick the open criteria as carried or raise naming those they lack."""
-    # Checked even with no open criteria: a dangling successor would otherwise be recorded as the close basis.
-    _require_resolvable(brief_id, successor_ids, root)
-    successors = Successors.resolve(brief_id, successor_ids, lambda sid: find_successor(sid, root))
+def _successor_finder(brief_id: str, root: pathlib.Path) -> Callable[[str], pathlib.Path | None]:
+    """`find_successor`, except a `<queue>:<id>` that names nothing raises with the known queues listed."""
+
+    def find(sid: str) -> pathlib.Path | None:
+        path = find_successor(sid, root)
+        ref = QueueRef.parse(sid)
+        if path is None and ref:
+            raise _unresolved_successor(brief_id, ref, root)
+        return path
+
+    return find
+
+
+def _supersede(
+    brief_id: str, text: str, successor_ids: list[str], root: pathlib.Path, own: pathlib.Path
+) -> str:
+    """Require every successor to be a live brief other than `own`, then tick the open criteria as carried or raise naming those they lack."""
+    # Resolved even with no open criteria: a dangling successor would otherwise be recorded as the close basis.
+    successors = Successors.resolve(brief_id, own, successor_ids, _successor_finder(brief_id, root))
     open_lines = unticked_criteria(text)
     if not open_lines:
         return text
@@ -463,7 +473,7 @@ def _closed_text(
     (`closing` says won't do, superseded or duplicate) skips the vendor evidence `closing_problems` checks.
     """
     if superseded_by:
-        text = _supersede(brief_id, text, superseded_by, root)
+        text = _supersede(brief_id, text, superseded_by, root, path)
     if settle_with:
         text = settle_criteria(text, settle_with)
     if wont_do:
@@ -568,7 +578,7 @@ def move_brief(
     included, because the key's presence is the declaration. `only_if` is re-evaluated under the lock; when it is false the brief is
     left alone and ValueError is raised. Moving to done refuses while a Success criteria line is
     unticked: `settle_with` ticks each with that note (the evidence the caller already holds),
-    `superseded_by` ticks them once a successor brief carries each, and `wont_do` ticks them as
+    `superseded_by` (every successor must resolve to a live brief outside done/) ticks them once a successor carries each, and `wont_do` ticks them as
     "not done" for a brief that will not be done. With none of those the brief needs at least one
     criterion, all ticked. A brief whose criteria rest on vendor data also needs real-tenant counts and no
     warn-severity "error test" (VendorEvidenceError), unless the close claims no completion (won't-do, superseded, duplicate). The basis lands in `closed_reason:`; won't-do is exclusive with the other two
