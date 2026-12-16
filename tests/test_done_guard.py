@@ -102,9 +102,45 @@ def test_superseded_by_refuses_a_qualified_successor_that_names_nothing(
 ):
     _other_queue(tmp_path, monkeypatch, "far-one", "- [ ] landed on main")
     src = put(queue, "ready", "old-none", OPEN)
-    with pytest.raises(ValueError, match="must be an existing brief"):
+    with pytest.raises(ValueError, match="unresolved successor"):
         transition.move_brief("old-none", "done", queue, superseded_by=[ref])
     assert src.exists()
+
+
+def test_superseded_by_refuses_an_unknown_queue_even_with_no_open_criteria(
+    queue, tmp_path, monkeypatch
+):
+    _other_queue(tmp_path, monkeypatch, "far-one", "- [ ] landed on main")
+    src = put(queue, "ready", "old-ticked", TICKED)
+    with pytest.raises(ValueError, match="no single known queue 'lite'"):
+        transition.move_brief("old-ticked", "done", queue, superseded_by=["lite:some-id"])
+    assert src.exists() and not (queue / "done" / "old-ticked.md").exists()
+
+
+def test_superseded_by_refuses_a_missing_brief_even_with_no_open_criteria(queue):
+    src = put(queue, "ready", "old-bare", TICKED)
+    with pytest.raises(ValueError, match="must be an existing brief outside done/"):
+        transition.move_brief("old-bare", "done", queue, superseded_by=["no-such-brief"])
+    assert src.exists()
+
+
+def test_superseded_by_accepts_a_qualified_successor_with_no_open_criteria(
+    queue, tmp_path, monkeypatch
+):
+    _other_queue(tmp_path, monkeypatch, "far-one", "- [ ] landed on main")
+    put(queue, "ready", "old-clean", TICKED)
+    transition.move_brief("old-clean", "done", queue, superseded_by=["elsewhere:far-one"])
+    text = (queue / "done" / "old-clean.md").read_text()
+    assert "superseded_by: [elsewhere:far-one]" in text
+
+
+def test_the_unknown_queue_error_lists_the_known_queue_names(queue, tmp_path, monkeypatch):
+    _other_queue(tmp_path, monkeypatch, "far-one", "- [ ] landed on main")
+    put(queue, "ready", "old-names", TICKED)
+    with pytest.raises(ValueError) as err:
+        transition.move_brief("old-names", "done", queue, superseded_by=["lite:some-id"])
+    known = sorted({queue.name, "elsewhere"})
+    assert f"known queues: {', '.join(known)}" in str(err.value)
 
 
 def test_cli_exposes_settle_with(queue):

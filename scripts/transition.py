@@ -405,10 +405,28 @@ def find_successor(successor: str, root: pathlib.Path) -> pathlib.Path | None:
     return None if target is None else find_brief(ref.id, target)
 
 
-def _carry_criteria(brief_id: str, text: str, successor_ids: list[str], root: pathlib.Path) -> str:
-    """Tick the open criteria as carried by the successors, or raise naming those they lack."""
+def _require_resolvable(brief_id: str, successor_ids: list[str], root: pathlib.Path) -> None:
+    """Refuse a `<queue>:<id>` successor naming an unknown or ambiguous queue or a missing brief, listing the known queues."""
+    roots = known_roots(root)
+    refs = (QueueRef.parse(sid) for sid in dict.fromkeys(successor_ids))
+    problems = [p for ref in refs if ref and (p := ref_problem(ref, roots))]
+    if problems:
+        known = ", ".join(sorted({queue_name(r) for r in roots}))
+        raise ValueError(
+            f"unresolved successor(s): {'; '.join(problems)}; known queues: {known}; "
+            f"{brief_id!r} was NOT moved"
+        )
+
+
+def _supersede(brief_id: str, text: str, successor_ids: list[str], root: pathlib.Path) -> str:
+    """Require every successor to be a live brief, then tick the open criteria as carried or raise naming those they lack."""
+    # Checked even with no open criteria: a dangling successor would otherwise be recorded as the close basis.
+    _require_resolvable(brief_id, successor_ids, root)
     successors = Successors.resolve(brief_id, successor_ids, lambda sid: find_successor(sid, root))
-    successors.require_carried(brief_id, unticked_criteria(text))
+    open_lines = unticked_criteria(text)
+    if not open_lines:
+        return text
+    successors.require_carried(brief_id, open_lines)
     return settle_criteria(
         text, f"superseded: carried to {', '.join(dict.fromkeys(successor_ids))}"
     )
@@ -444,8 +462,8 @@ def _closed_text(
     empty list proves nothing, so it is refused rather than let through. A close that claims no completion
     (`closing` says won't do, superseded or duplicate) skips the vendor evidence `closing_problems` checks.
     """
-    if superseded_by and unticked_criteria(text):
-        text = _carry_criteria(brief_id, text, superseded_by, root)
+    if superseded_by:
+        text = _supersede(brief_id, text, superseded_by, root)
     if settle_with:
         text = settle_criteria(text, settle_with)
     if wont_do:
