@@ -87,7 +87,10 @@ class Successors:
         successor_ids: list[str],
         find: Callable[[str], pathlib.Path | None],
     ) -> "Successors":
-        """Locate each successor; a missing, finished or self-referencing one (compared by path, so `<queue>:<id>` counts) cannot carry the work."""
+        """Locate each successor; a missing, finished or self-referencing one cannot carry the work.
+
+        Self-reference compares paths, so `<queue>:<own-id>` counts as well as the plain id.
+        """
         paths = []
         for sid in dict.fromkeys(successor_ids):
             path = find(sid)

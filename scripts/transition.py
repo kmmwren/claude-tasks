@@ -430,7 +430,10 @@ def _successor_finder(brief_id: str, root: pathlib.Path) -> Callable[[str], path
 def _supersede(
     brief_id: str, text: str, successor_ids: list[str], root: pathlib.Path, own: pathlib.Path
 ) -> str:
-    """Require every successor to be a live brief other than `own`, then tick the open criteria as carried or raise naming those they lack."""
+    """Require every successor to be a live brief other than `own`.
+
+    Then tick the open criteria as carried, or raise naming those they lack.
+    """
     # Resolved even with no open criteria: a dangling successor would otherwise be recorded as the close basis.
     successors = Successors.resolve(brief_id, own, successor_ids, _successor_finder(brief_id, root))
     open_lines = unticked_criteria(text)
@@ -578,8 +581,8 @@ def move_brief(
     included, because the key's presence is the declaration. `only_if` is re-evaluated under the lock; when it is false the brief is
     left alone and ValueError is raised. Moving to done refuses while a Success criteria line is
     unticked: `settle_with` ticks each with that note (the evidence the caller already holds),
-    `superseded_by` (every successor must resolve to a live brief outside done/) ticks them once a successor carries each, and `wont_do` ticks them as
-    "not done" for a brief that will not be done. With none of those the brief needs at least one
+    `superseded_by` (every successor must resolve to a live brief outside done/) ticks them
+    once a successor carries each, and `wont_do` ticks them as "not done" for a brief that will not be done. With none of those the brief needs at least one
     criterion, all ticked. A brief whose criteria rest on vendor data also needs real-tenant counts and no
     warn-severity "error test" (VendorEvidenceError), unless the close claims no completion (won't-do, superseded, duplicate). The basis lands in `closed_reason:`; won't-do is exclusive with the other two
     so it can never be counted as completed. Moving to parked needs `reason` and an ISO `revisit` date,
