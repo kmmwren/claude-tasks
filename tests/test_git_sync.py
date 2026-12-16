@@ -462,23 +462,146 @@ def test_sweep_refuses_id_that_is_done_only_on_origin(tmp_path):
     assert "inbox/moved.md" not in committed_files(repo, "origin/main")
 
 
-def test_a_push_refuses_a_brief_whose_id_origin_filed_elsewhere_since_the_commit(tmp_path, capsys):
-    """A rival pushed after the commit rebases cleanly, so only the push-time check can stop it."""
+def _unrelated_local_commits(repo, count):
+    for n in range(count):
+        (repo / "inbox" / f"unrelated-{n}.md").write_text(f"{n}\n")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-qm", f"local: unrelated {n}")
+
+
+def test_a_push_settles_a_brief_origin_filed_further_along_since_the_commit(tmp_path, capsys):
+    """The unrelated local commits must still land: one id clash may not strand the queue."""
     repo = make_repo(tmp_path)
     other = _clone_other(tmp_path)
     (other / "done").mkdir(exist_ok=True)
     _push_from_other(other, "done/moved.md", "closed\n")
     (repo / "inbox" / "moved.md").write_text("\nlate note\n")
+    _unrelated_local_commits(repo, 3)
 
-    assert git_sync.sync_commit_and_push("brief(moved): note", root=repo, ids=["moved"]) is False
+    assert git_sync.sync_commit_and_push("brief(moved): note", root=repo, ids=["moved"]) is True
 
     files = committed_files(repo, "origin/main")
     assert "done/moved.md" in files and "inbox/moved.md" not in files
-    branch = git_sync._wip_branch()
+    assert {f"inbox/unrelated-{n}.md" for n in range(3)} <= set(files)
+    assert git(repo, "rev-list", "--count", "origin/main..HEAD").stdout.strip() == "0"
+    out = capsys.readouterr().out
+    assert "parked" not in out
+    assert "dropped inbox/moved.md" in out  # the late note survives only in history, so say so
+
+
+def test_a_clash_git_cannot_settle_parks_the_commits_and_defers_the_push(
+    tmp_path, monkeypatch, capsys
+):
+    repo = make_repo(tmp_path)
+    other = _clone_other(tmp_path)
+    (other / "done").mkdir(exist_ok=True)
+    _push_from_other(other, "done/moved.md", "closed\n")
+    (repo / "inbox" / "moved.md").write_text("\nlate note\n")
+    monkeypatch.setattr(git_sync, "settle_clashes", lambda wt, clashes: False)
+
+    assert git_sync.sync_commit_and_push("brief(moved): note", root=repo, ids=["moved"]) is False
+
+    out, branch = capsys.readouterr().out, git_sync._wip_branch()
+    assert "could not settle a duplicate brief id" in out
+    assert f"local commits parked on origin/{branch}" in out
+    assert "inbox/moved.md" not in committed_files(repo, "origin/main")
     parked = git(repo, "ls-remote", "--heads", "origin", branch).stdout.split()[0]
     assert parked == git(repo, "rev-parse", "HEAD").stdout.strip()
-    out = capsys.readouterr().out
-    assert "inbox/moved.md would duplicate" in out and f"parked on origin/{branch}" in out
+
+
+def test_a_push_settles_an_id_origin_files_in_two_states_down_to_the_furthest(tmp_path):
+    repo = make_repo(tmp_path)
+    other = _clone_other(tmp_path)
+    _push_from_other(other, "ready/triple.md", "ready\n")
+    _push_from_other(other, "in-progress/triple.md", "claimed\n")
+    (repo / "done" / "triple.md").write_text("closed\n")
+
+    assert git_sync.sync_commit_and_push("brief(triple): done", root=repo, ids=["triple"]) is True
+
+    files = committed_files(repo, "origin/main")
+    assert "done/triple.md" in files
+    assert "ready/triple.md" not in files and "in-progress/triple.md" not in files
+
+
+def test_a_push_origin_rejects_after_settling_leaves_no_settle_commit_behind(tmp_path, capsys):
+    repo = make_repo(tmp_path)
+    other = _clone_other(tmp_path)
+    (other / "done").mkdir(exist_ok=True)
+    _push_from_other(other, "done/moved.md", "closed\n")
+    before = git(repo, "ls-remote", "origin", "main").stdout
+    hook = tmp_path / "remote" / "hooks" / "pre-receive"
+    hook.write_text("#!/bin/sh\nexit 1\n")
+    hook.chmod(0o755)
+    (repo / "inbox" / "moved.md").write_text("\nlate note\n")
+
+    assert git_sync.sync_commit_and_push("brief(moved): note", root=repo, ids=["moved"]) is False
+
+    assert "push deferred" in capsys.readouterr().out
+    assert git(repo, "ls-remote", "origin", "main").stdout == before
+    assert "settle duplicate" not in git(repo, "log", "--format=%s").stdout
+
+
+def test_the_standing_alert_starts_one_past_the_threshold_and_when_the_count_is_unreadable():
+    assert git_sync._standing_alert(git_sync.AHEAD_ALERT) == ""
+    assert f"ALERT: {git_sync.AHEAD_ALERT + 1} unpushed" in git_sync._standing_alert(
+        git_sync.AHEAD_ALERT + 1
+    )
+    assert "could not count" in git_sync._standing_alert(None)
+
+
+def test_the_unpushed_count_is_unknown_when_origin_cannot_be_read(tmp_path):
+    repo = make_repo(tmp_path)
+    git(repo, "update-ref", "-d", "refs/remotes/origin/main")
+
+    assert git_sync._unpushed_count(repo) is None
+
+
+def test_a_push_settles_a_brief_local_filed_further_along_than_origin(tmp_path):
+    repo = make_repo(tmp_path)
+    _seed_brief(repo, "inbox", "ahead")
+    git(repo, "push", "-q", "origin", "main")
+    other = _clone_other(tmp_path)
+    (other / "in-progress").mkdir(exist_ok=True)
+    _push_from_other(other, "in-progress/ahead.md", "claimed\n")
+    git(repo, "mv", "inbox/ahead.md", "done/ahead.md")
+    git(repo, "commit", "-qm", "brief(ahead): done")
+    _unrelated_local_commits(repo, 2)
+
+    assert git_sync.sync_commit_and_push("brief(ahead): done", root=repo, ids=["ahead"]) is True
+
+    files = committed_files(repo, "origin/main")
+    assert "done/ahead.md" in files
+    assert "in-progress/ahead.md" not in files and "inbox/ahead.md" not in files
+
+
+def test_a_push_leaves_the_same_id_in_another_project_queue_alone(tmp_path):
+    repo = make_repo(tmp_path)
+    other = _clone_other(tmp_path)
+    (other / "projects" / "p" / ".tasks" / "done").mkdir(parents=True)
+    _push_from_other(other, "projects/p/.tasks/done/twin.md", "closed\n")
+    (repo / "inbox" / "twin.md").write_text("\nnote\n")
+
+    assert git_sync.sync_commit_and_push("brief(twin): note", root=repo, ids=["twin"]) is True
+
+    files = committed_files(repo, "origin/main")
+    assert "inbox/twin.md" in files and "projects/p/.tasks/done/twin.md" in files
+
+
+def test_a_deferred_push_alerts_once_the_unpushed_count_passes_the_threshold(
+    tmp_path, monkeypatch, capsys
+):
+    repo = make_repo(tmp_path)
+    _seed_brief(repo, "ready", "shared")
+    git(repo, "push", "-q", "origin", "main")
+    other = _clone_other(tmp_path)
+    _push_from_other(other, "ready/shared.md", "remote edit")
+    (repo / "ready" / "shared.md").write_text("local edit")
+    _unrelated_local_commits(repo, 2)
+    monkeypatch.setattr(git_sync, "AHEAD_ALERT", 1)
+
+    git_sync.sync_commit_and_push("brief(shared): edited", root=repo, ids=["shared"])
+
+    assert "ALERT: 2 unpushed commits" in capsys.readouterr().out
 
 
 def test_a_push_of_a_move_is_not_blocked_by_the_old_path_still_on_origin(tmp_path):
