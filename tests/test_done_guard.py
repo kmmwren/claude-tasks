@@ -102,9 +102,69 @@ def test_superseded_by_refuses_a_qualified_successor_that_names_nothing(
 ):
     _other_queue(tmp_path, monkeypatch, "far-one", "- [ ] landed on main")
     src = put(queue, "ready", "old-none", OPEN)
-    with pytest.raises(ValueError, match="must be an existing brief"):
+    with pytest.raises(ValueError, match="unresolved successor"):
         transition.move_brief("old-none", "done", queue, superseded_by=[ref])
     assert src.exists()
+
+
+def test_superseded_by_refuses_an_unknown_queue_even_with_no_open_criteria(
+    queue, tmp_path, monkeypatch
+):
+    _other_queue(tmp_path, monkeypatch, "far-one", "- [ ] landed on main")
+    src = put(queue, "ready", "old-ticked", TICKED)
+    with pytest.raises(ValueError, match="no single known queue 'lite'"):
+        transition.move_brief("old-ticked", "done", queue, superseded_by=["lite:some-id"])
+    assert src.exists() and not (queue / "done" / "old-ticked.md").exists()
+
+
+def test_superseded_by_refuses_a_missing_brief_even_with_no_open_criteria(queue):
+    src = put(queue, "ready", "old-bare", TICKED)
+    with pytest.raises(ValueError, match="must be an existing brief outside done/"):
+        transition.move_brief("old-bare", "done", queue, superseded_by=["no-such-brief"])
+    assert src.exists()
+
+
+def test_superseded_by_accepts_a_qualified_successor_with_no_open_criteria(
+    queue, tmp_path, monkeypatch
+):
+    _other_queue(tmp_path, monkeypatch, "far-one", "- [ ] landed on main")
+    put(queue, "ready", "old-clean", TICKED)
+    transition.move_brief("old-clean", "done", queue, superseded_by=["elsewhere:far-one"])
+    text = (queue / "done" / "old-clean.md").read_text()
+    assert "superseded_by: [elsewhere:far-one]" in text
+
+
+def test_the_unknown_queue_error_lists_the_known_queue_names(queue, tmp_path, monkeypatch):
+    _other_queue(tmp_path, monkeypatch, "far-one", "- [ ] landed on main")
+    put(queue, "ready", "old-names", TICKED)
+    with pytest.raises(ValueError) as err:
+        transition.move_brief("old-names", "done", queue, superseded_by=["lite:some-id"])
+    known = sorted({queue.name, "elsewhere"})
+    assert f"known queues: {', '.join(known)}" in str(err.value)
+
+
+def test_superseded_by_accepts_a_qualified_successor_in_another_queues_inbox(
+    queue, tmp_path, monkeypatch
+):
+    other = _other_queue(tmp_path, monkeypatch, "unused", TICKED)
+    (other / "inbox" / "far-inbox.md").write_text(brief("far-inbox", OPEN, "inbox"))
+    put(queue, "ready", "old-inbox", TICKED)
+    transition.move_brief("old-inbox", "done", queue, superseded_by=["elsewhere:far-inbox"])
+    assert "superseded_by: [elsewhere:far-inbox]" in (queue / "done" / "old-inbox.md").read_text()
+
+
+def test_superseded_by_refuses_a_qualified_reference_to_the_brief_itself(queue):
+    src = put(queue, "ready", "old-self", TICKED)
+    with pytest.raises(ValueError, match="not 'old-self' itself"):
+        transition.move_brief("old-self", "done", queue, superseded_by=[f"{queue.name}:old-self"])
+    assert src.exists() and not (queue / "done" / "old-self.md").exists()
+
+
+def test_superseded_by_accepts_a_plain_successor_in_the_own_queues_inbox(queue):
+    put(queue, "ready", "old-own", TICKED)
+    put(queue, "inbox", "near-inbox", OPEN)
+    transition.move_brief("old-own", "done", queue, superseded_by=["near-inbox"])
+    assert "superseded_by: [near-inbox]" in (queue / "done" / "old-own.md").read_text()
 
 
 def test_cli_exposes_settle_with(queue):
