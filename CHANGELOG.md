@@ -3,6 +3,8 @@
 ## Unreleased
 
 ### Fixed
+- **A resumed coordinating session no longer reads brief bodies.** The resume prompt tells each item's
+  agent to read its own brief, so a session resuming many handed-off items keeps its context small.
 - **CI's mutation gate runs in minutes, not 70 to 100.** mutmut 3 runs only the tests that reach
   each mutated function, where mutmut 2 re-ran the whole suite per mutant; its config moves from
   `setup.cfg` to `[tool.mutmut]` and the job drops its Python 3.12 pin. The test job runs pytest

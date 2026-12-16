@@ -359,6 +359,16 @@ def test_the_command_below_clause_appears_only_when_a_command_is_printed(
     assert "each other open item through its own action-task" in full
 
 
+def test_the_item_agent_reads_the_brief_and_the_coordinating_session_does_not(
+    rows: pathlib.Path,
+) -> None:
+    prompt = " ".join(resume_prompt.render(SID, None, resume_prompt.open_items(SID, rows)).split())
+    assert "The agent working an item reads its brief and re-checks live state" in prompt
+    assert "This session does not read brief bodies" in prompt
+    assert "an item it works itself goes through action-task, which reads that brief" in prompt
+    assert "Read the brief and re-check" not in prompt
+
+
 # Mirrors gates.d/block-serial-queue-loop.py in claude-config: the Stop gate reads the prompt with these.
 GATE_FAN_OUT = re.compile(
     r"^[ \t]*/claude-tasks:action-task((?:[ \t]+[a-z0-9][a-z0-9-]*[a-z0-9])+)[ \t]*$", re.MULTILINE
