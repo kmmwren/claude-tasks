@@ -15,7 +15,7 @@ jobs:
         with:
           python-version: "3.15"
       - name: Install dev dependencies
-        run: pip install pytest pytest-cov pytest-timeout pytest-xdist ruff==0.17.6 mypy pyyaml
+        run: pip install pytest pytest-cov pytest-timeout pytest-xdist ruff==0.17.6 mypy==2.5.0 pyyaml
       - name: ruff lint
         run: ruff check scripts/ tests/
       - name: ruff format

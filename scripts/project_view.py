@@ -354,7 +354,7 @@ def _arch_status(node: dict[str, Any], briefs: list[dict[str, Any]]) -> str:
 def _architecture(cfg: dict[str, Any], briefs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for n in cfg.get("architecture", []):
         _warn_if_listing_briefs("project.toml: architecture", n, "architecture")
-    nodes = {
+    nodes: dict[str, dict[str, Any]] = {
         n["id"]: dict(n, children=[], status=_arch_status(n, briefs))
         for n in cfg.get("architecture", [])
     }
