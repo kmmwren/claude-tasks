@@ -13,6 +13,7 @@ import datetime
 import html
 import pathlib
 import re
+from collections import Counter
 from typing import Any
 
 from _concurrency import atomic_write
@@ -22,8 +23,10 @@ from deps import parse_list, read_briefs
 from milestones import MilestonesError, progress
 from readiness import section
 from requirements_check import cited_ids
+from work_kind import WorkKind
 
 DIRS = ["inbox", "ready", "in-progress", "blocked", "done", "parked"]
+OPEN_DIRS = ("inbox", "ready", "in-progress", "blocked")
 COL_TITLE = {
     "inbox": "Inbox (raw)",
     "ready": "Ready",
@@ -85,6 +88,8 @@ def load_briefs(root: pathlib.Path) -> list[dict[str, Any]]:
                     "parent": fm.get("parent", "") or "",
                     "assignee": fm.get("assignee", ""),
                     "milestone": fm.get("milestone", ""),
+                    "work_kind": fm.get("work-kind", ""),
+                    "capability": fm.get("capability", ""),
                     "due": fm.get("due", ""),
                     "architecture": fm.get("architecture", ""),
                     "updated": fm.get("updated", ""),
@@ -145,13 +150,14 @@ def card_html(b: dict[str, Any], child_of_epic: bool = False) -> str:
         else ""
     )
     ms = f'<span class="chip ms">{html.escape(b["milestone"])}</span>' if b["milestone"] else ""
+    kind = f'<span class="chip kind">{html.escape(b["work_kind"])}</span>' if b["work_kind"] else ""
     return f'''<div class="card {("child" if child_of_epic else "")}" data-autonomy="{b["autonomy"]}" data-text="{html.escape(search_text(b))}">
   <div class="head" onclick="this.parentNode.classList.toggle('open')">
     <span class="pri p{p}">P{p}</span>
     <span class="title">{html.escape(b["title"])}</span>
     <span class="auto {a_cls}" title="{a_tip}">{a_label}</span>
   </div>
-  <div class="meta"><span class="chip id">{pid}</span>{ms}{who}{domain}{effort}{prog}</div>
+  <div class="meta"><span class="chip id">{pid}</span>{ms}{kind}{who}{domain}{effort}{prog}</div>
   {waits}
   {body}
 </div>'''
@@ -174,6 +180,19 @@ def milestone_strip(root: pathlib.Path) -> str:
             f'<span class="pct">{m.done}/{m.total}</span>'
             f'<div class="prog"><div class="bar" style="width:{pct}%"></div></div></div>'
         )
+    return f'<div class="ms-strip">{cells}</div>'
+
+
+def work_kind_strip(briefs: list[dict[str, Any]]) -> str:
+    """Open briefs counted per work kind; absent for a queue that sets no `work-kind:`."""
+    open_kinds = Counter(WorkKind.of(b["work_kind"]) for b in briefs if b["dir"] in OPEN_DIRS)
+    if set(open_kinds) <= {WorkKind.UNCLASSIFIED}:
+        return ""
+    cells = "".join(
+        f'<span class="chip kind">{kind.value} <b>{open_kinds[kind]}</b></span>'
+        for kind in WorkKind
+        if open_kinds[kind]
+    )
     return f'<div class="ms-strip">{cells}</div>'
 
 
@@ -212,7 +231,7 @@ def build(root: pathlib.Path, project: str = "tasks") -> None:
     atomic_write(
         out_dir / "board.html",
         PAGE.format(
-            strip=milestone_strip(root),
+            strip=milestone_strip(root) + work_kind_strip(briefs),
             cols=cols,
             stamp=stamp,
             total=len(briefs),

@@ -10,6 +10,7 @@ from collections.abc import Callable, Mapping
 import pytest
 import rollup_model as rm
 import rollup_views as rv
+from work_kind import WorkKind
 
 from tests.remote_queue import publish, snapshot
 
@@ -31,8 +32,12 @@ def brief(
     unticked: int = 0,
     blocked_by: str = "",
     requirements: str = "",
+    work_kind: str = "",
+    capability: str = "",
 ) -> str:
     optional = {
+        "work-kind": work_kind,
+        "capability": capability,
         "milestone": milestone,
         "estimated-effort": effort,
         "due": due,
@@ -161,20 +166,49 @@ ATLAS_FILES = {
     "in-progress/b3.md": brief(
         "b3",
         "in-progress",
+        work_kind="prove",
         milestone="m2",
         effort="m",
         unticked=1,
         blocked_by="[b4]",
         requirements="[ATL-R002]",
     ),
-    "ready/b4.md": brief("b4", "ready", milestone="m2", due="2026-11-12", unticked=1),
-    "ready/b5.md": brief("b5", "ready", milestone="m3", effort="l", due="2026-11-25", unticked=1),
+    "ready/b4.md": brief(
+        "b4",
+        "ready",
+        milestone="m2",
+        due="2026-11-12",
+        unticked=1,
+        work_kind="feature",
+        capability="Search",
+    ),
+    "ready/b5.md": brief(
+        "b5",
+        "ready",
+        milestone="m3",
+        effort="l",
+        due="2026-11-25",
+        unticked=1,
+        work_kind="feature",
+        capability="Search",
+    ),
     "done/b6.md": brief("b6", "done", milestone="m2", effort="s", unticked=1),
     "done/b7.md": brief("b7", "done"),
     "done/b8.md": brief("b8", "done", updated="2026-11-17"),
-    "ready/b9.md": brief("b9", "ready", kind="bug", unticked=1),
+    "ready/b9.md": brief(
+        "b9", "ready", kind="bug", unticked=1, work_kind="fix", capability="Export"
+    ),
     "ready/b10.md": brief("b10", "ready", due="2027-01-15", unticked=1, blocked_by="[b5]"),
-    "parked/b12.md": brief("b12", "parked", milestone="m3", effort="s", unticked=1),
+    "parked/b12.md": brief(
+        "b12",
+        "parked",
+        milestone="m3",
+        effort="s",
+        unticked=1,
+        work_kind="feature",
+        capability="Later",
+    ),
+    "inbox/b13.md": "---\nid: b13\ntitle: B13\nwork-kind: feature\ncapability: Import\n---\n\n# b13\n",
     "facts/b1.toml": 'brief = "b1"\nrelease = "r1"\nshipped = "Launched"\nshipped_on = "2026-11-13"\n',
     "facts/b7.toml": 'brief = "b7"\nrelease = "r9"\n',
     "facts/b3.toml": FLAGS,
@@ -319,6 +353,53 @@ def test_backlog_groups_by_milestone_and_puts_briefs_with_none_last(atlas: rv.En
         ("m3", "Later", ["b5", "b12"]),
         ("", rv.NO_MILESTONE, ["b10", "b9"]),
     ]
+
+
+def test_work_kinds_count_open_and_parked_briefs_and_leave_out_a_kind_nobody_holds(
+    atlas: rv.Entry,
+) -> None:
+    counts = [(c.kind, c.open, c.parked) for c in atlas.board.work_kinds.counts]
+    assert counts == [
+        (WorkKind.FEATURE, 3, 1),
+        (WorkKind.FIX, 1, 0),
+        (WorkKind.PROVE, 1, 0),
+        (WorkKind.UNCLASSIFIED, 1, 0),
+    ]
+
+
+def test_a_raw_inbox_capture_counts_as_open_work_though_no_project_reports_it(
+    atlas: rv.Entry,
+) -> None:
+    reported = {b.id for g in atlas.board.backlog for b in g.briefs}
+    assert "b13" not in reported
+    assert atlas.board.work_kinds.counts[0].open == 3
+
+
+def test_capabilities_are_the_distinct_names_on_open_feature_and_fix_briefs(
+    atlas: rv.Entry,
+) -> None:
+    work = atlas.board.work_kinds
+    assert work.capabilities == 3  # Search twice, Export and Import; parked Later is not open
+    assert work.product_code_open == 4
+
+
+def test_a_queue_that_sets_no_work_kind_has_no_work_kind_section(report: rv.Report) -> None:
+    beta = report.entries[1]
+    assert not beta.board.work_kinds.tracked
+    assert "Work kinds" not in rv.render(
+        "project", "markdown", dataclasses.replace(report, entries=(beta,))
+    )
+
+
+def test_the_work_kind_section_names_the_product_code_left(report: rv.Report) -> None:
+    text = rv.render("project", "markdown", report)
+    assert "Product code left: 4 open feature and fix briefs, 3 distinct capabilities." in text
+
+
+def test_the_project_json_carries_the_work_kind_counts(report: rv.Report) -> None:
+    kinds = json.loads(rv.render("project", "json", report))["projects"][0]["work_kinds"]
+    assert kinds["capabilities"] == 3
+    assert kinds["counts"][0] == {"kind": "feature", "open": 3, "parked": 1}
 
 
 def test_a_queue_without_a_ready_directory_has_nothing_ready(report: rv.Report) -> None:
