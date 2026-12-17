@@ -3,6 +3,10 @@
 ## Unreleased
 
 ### Fixed
+- **`append_log.py` files a tracked brief's local edits before logging.** A brief already in HEAD but
+  edited in the main checkout was treated as filed, so the log line reached origin while the edits
+  stayed local and the checkout never showed the line. A brief that differs from HEAD now goes through
+  `git_sync` first, so origin carries the edits under the log line and the next pull stays clean.
 - **`route.py apply` refuses ids it will not route instead of skipping them.** It used to drop an unknown
   id, an id whose copy is already in flight, or one `unrouted_titles` leaves, then exit 0 having moved
   nothing; a zsh variable holding many ids arrives as one word and hit exactly that. It now raises

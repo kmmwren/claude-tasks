@@ -5,8 +5,8 @@ append_log.py: append a dated execution-log line to a brief without touching the
 Subagents are refused writes in the queue's main checkout (block-main-checkout-writes), and
 `transition.py move --log` only logs as part of a state change. This fetches origin/main into a
 temporary worktree, appends the line there, commits, pushes and removes the worktree, so the
-main checkout's files are never written. A brief that exists only uncommitted in the main checkout
-is first committed there through git_sync, so origin carries it and that checkout can still sync.
+main checkout's files are never written. A brief that is uncommitted or locally edited in the main
+checkout is first committed there through git_sync, so origin carries it and that checkout can still sync.
 Local callers take turns on the queue lock; a push that loses a race to origin retries from fresh
 origin/main with jittered backoff, and any failure names the line that was not logged.
 
@@ -91,6 +91,15 @@ def _published(root: pathlib.Path, path: pathlib.Path) -> bool:
     return _in_tree(root, path, "origin/main")
 
 
+def _edited(root: pathlib.Path, path: pathlib.Path) -> bool:
+    return _run(root, "diff", "--quiet", "HEAD", "--", str(path.resolve())).returncode != 0
+
+
+def _filed(root: pathlib.Path, path: pathlib.Path) -> bool:
+    """Edits left in the main checkout would stay behind while the log line lands on origin."""
+    return _committed(root, path) and not _edited(root, path)
+
+
 def _publish_committed(root: pathlib.Path, brief_id: str) -> None:
     """The fresh-origin worktree can only log a brief origin already carries, so push a local-only one first."""
     if not push_now(root):
@@ -99,23 +108,23 @@ def _publish_committed(root: pathlib.Path, brief_id: str) -> None:
         )
 
 
-def _commit_if_uncommitted(root: pathlib.Path, brief_id: str) -> None:
-    """Pushing a path the main checkout holds uncommitted would make its next pull refuse, so file it first."""
+def _file_local_brief(root: pathlib.Path, brief_id: str) -> None:
+    """Pushing a path the main checkout holds uncommitted or edited would make its next pull refuse, so file it first."""
     local = _find(root, brief_id)
     if local is None:
         return
-    if _committed(root, local):
+    if _filed(root, local):
         if not _published(root, local):
             _publish_committed(root, brief_id)
         return
-    if not sync_commit_and_push(f"brief({brief_id}): file uncommitted brief", root, ids=[brief_id]):
-        step = "pushing" if _committed(root, local) else "committing"
+    if not sync_commit_and_push(f"brief({brief_id}): file local brief", root, ids=[brief_id]):
+        step = "pushing" if _filed(root, local) else "committing"
         raise RuntimeError(
-            f"brief {brief_id!r} was uncommitted in {root} and {step} it was deferred; retry"
+            f"brief {brief_id!r} was uncommitted or edited in {root} and {step} it was deferred; retry"
         )
-    if not _committed(root, local):
+    if not _filed(root, local):
         raise RuntimeError(
-            f"brief {brief_id!r} is uncommitted in {root} and git_sync could not commit it"
+            f"brief {brief_id!r} is uncommitted or edited in {root} and git_sync could not file it"
         )
 
 
@@ -167,7 +176,7 @@ def _push_from_fresh_origin(root: pathlib.Path, brief_id: str, line: str, today:
 def append_log(brief_id: str, line: str, root: pathlib.Path, today: str | None = None) -> str:
     """Append `line` to the brief's Execution log on origin/main; return the pushed commit sha."""
     today = today or datetime.date.today().isoformat()
-    _commit_if_uncommitted(root, brief_id)
+    _file_local_brief(root, brief_id)
     try:
         with repo_lock(root, timeout=LOCK_WAIT) as acquired:
             if not acquired:
