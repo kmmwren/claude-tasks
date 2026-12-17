@@ -24,6 +24,7 @@ from tests.route_helpers import (
     publish,
     published_root_queue,
     route_block,
+    routing_block,
     write_brief,
 )
 from tests.test_git_sync import committed_files, git
@@ -92,24 +93,78 @@ def test_apply_refuses_a_route_that_takes_no_briefs(tmp_path):
     assert not (cart / "ready" / "b1.md").exists()
 
 
-def test_apply_leaves_an_in_progress_brief_where_it_is(tmp_path):
+def test_apply_refuses_an_in_progress_brief_and_leaves_it_where_it_is(tmp_path):
     desk, cart = cart_desk(tmp_path)
     write_brief(desk.root, "live", folder="in-progress")
 
-    assert apply(desk, "cart", ["live"]) == []
+    with pytest.raises(Refused, match="'live' .*in-progress and done never move"):
+        apply(desk, "cart", ["live"])
 
     assert desk.ledger.rows() == []
     assert not (cart / "in-progress" / "live.md").exists()
 
 
-def test_a_brief_already_in_flight_is_not_copied_twice(tmp_path):
+def test_a_brief_already_in_flight_is_refused_not_copied_twice(tmp_path):
     desk, _ = cart_desk(tmp_path)
     write_brief(desk.root, "b1")
     apply(desk, "cart", ["b1"])
 
-    assert apply(desk, "cart", ["b1"]) == []
+    with pytest.raises(Refused, match="'b1' \\(its copy is already in flight\\)"):
+        apply(desk, "cart", ["b1"])
 
     assert len(desk.ledger.rows()) == 1
+
+
+def test_apply_refuses_an_unknown_id_by_name_and_copies_nothing(tmp_path):
+    desk, cart = cart_desk(tmp_path)
+    write_brief(desk.root, "b1")
+
+    with pytest.raises(Refused, match="'ghost' \\(no such brief"):
+        apply(desk, "cart", ["ghost"])
+
+    assert desk.ledger.rows() == []
+    assert not (cart / "ready" / "ghost.md").exists()
+
+
+def test_apply_refuses_ids_zsh_passed_as_one_word(tmp_path):
+    desk, cart = cart_desk(tmp_path)
+    write_brief(desk.root, "b1")
+    write_brief(desk.root, "b2")
+
+    with pytest.raises(Refused, match="'b1 b2' \\(no such brief"):
+        apply(desk, "cart", ["b1 b2"])
+
+    assert desk.ledger.rows() == [] and not (cart / "ready" / "b1.md").exists()
+
+
+def test_apply_with_one_valid_and_one_unknown_id_copies_neither(tmp_path):
+    desk, cart = cart_desk(tmp_path)
+    write_brief(desk.root, "b1")
+
+    with pytest.raises(Refused) as raised:
+        apply(desk, "cart", ["b1", "ghost"])
+
+    assert "'ghost'" in str(raised.value) and "'b1'" not in str(raised.value)
+    assert desk.ledger.rows() == []
+    assert not (cart / "ready" / "b1.md").exists()
+
+
+def test_apply_names_every_id_it_will_not_route_and_why(tmp_path):
+    desk, _ = desk_with(
+        tmp_path, CART, routing=routing_block(unrouted_titles=["^PR "]), targets=["cart"]
+    )
+    write_brief(desk.root, "flying")
+    write_brief(desk.root, "pr", title="PR x#1: y")
+    apply(desk, "cart", ["flying"])
+
+    with pytest.raises(Refused) as raised:
+        apply(desk, "cart", ["flying", "pr", "ghost", "ghost"])
+
+    message = str(raised.value)
+    assert message.startswith("will not route 3 of 3 requested id(s): ")
+    assert "'flying' (its copy is already in flight)" in message
+    assert "'pr' (its title is left unrouted by [routing] unrouted_titles)" in message
+    assert "'ghost' (no such brief" in message
 
 
 def test_a_conflicting_copy_fails_that_brief_and_still_copies_the_rest(tmp_path):

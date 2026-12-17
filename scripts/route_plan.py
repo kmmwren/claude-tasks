@@ -10,6 +10,7 @@ to stay (`generic`, `alerted`) is left out, and so is one in flight.
 
 import dataclasses
 import pathlib
+from collections.abc import Iterable
 from typing import Any
 
 from _paths import TASK_DIRS, warn
@@ -34,6 +35,25 @@ def routable(desk: Desk) -> list[InboxBrief]:
     flying = {r.id for r in desk.ledger.pending()}
     routing = desk.table.routing
     return [c for c in candidates(desk.root) if c.id not in flying and not routing.leaves(c.title)]
+
+
+def unroutable(desk: Desk, ids: Iterable[str]) -> dict[str, str]:
+    """Each requested id `routable` would drop, with why; an id that would be routed is absent."""
+    briefs = {c.id: c for c in candidates(desk.root)}
+    flying = {r.id for r in desk.ledger.pending()}
+    reasons = {i: _why_unrouted(desk, briefs.get(i), i in flying) for i in dict.fromkeys(ids)}
+    return {i: why for i, why in reasons.items() if why}
+
+
+def _why_unrouted(desk: Desk, brief: InboxBrief | None, in_flight: bool) -> str:
+    """The reason a brief is not routable, checked in the order `routable` applies them; empty when it is."""
+    if in_flight:
+        return "its copy is already in flight"
+    if brief is None:
+        return "no such brief in a folder that routes; in-progress and done never move"
+    if desk.table.routing.leaves(brief.title):
+        return "its title is left unrouted by [routing] unrouted_titles"
+    return ""
 
 
 @dataclasses.dataclass(frozen=True)

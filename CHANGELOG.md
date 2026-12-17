@@ -3,6 +3,10 @@
 ## Unreleased
 
 ### Fixed
+- **`route.py apply` refuses ids it will not route instead of skipping them.** It used to drop an unknown
+  id, an id whose copy is already in flight, or one `unrouted_titles` leaves, then exit 0 having moved
+  nothing; a zsh variable holding many ids arrives as one word and hit exactly that. It now raises
+  `Refused` naming each such id and why, before copying anything.
 - **A resumed coordinating session no longer reads brief bodies.** The resume prompt tells each item's
   agent to read its own brief, so a session resuming many handed-off items keeps its context small.
 - **CI's mutation gate runs in minutes, not 70 to 100.** mutmut 3 runs only the tests that reach
