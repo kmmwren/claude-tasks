@@ -18,7 +18,7 @@ from requirements_check import cited_in
 from route_config import Route
 from route_deliver import Copy, copy_body, delivery_for, materialise, refresh, relative_to, today
 from route_landing import Landing
-from route_plan import routable, unroutable
+from route_plan import Selection, select
 from route_state import (
     POINTERS,
     Desk,
@@ -83,12 +83,13 @@ def copy_each(desk: Desk, route: Route, chosen: Sequence[InboxBrief]) -> Copies:
     return result
 
 
-def refuse_unroutable(desk: Desk, ids: Sequence[str]) -> None:
-    """Raises before anything is copied when a requested id would be dropped, so a mistyped batch never exits 0 having moved nothing."""
-    skipped = unroutable(desk, ids)
-    if skipped:
-        named = "; ".join(f"{i!r} ({why})" for i, why in skipped.items())
-        raise Refused(f"will not route {len(skipped)} of {len(set(ids))} requested id(s): {named}")
+def refuse_unroutable(picked: Selection, requested: int) -> None:
+    """A mistyped batch must fail loudly rather than exit 0 having moved nothing."""
+    if picked.refused:
+        named = "; ".join(f"{i!r} ({why})" for i, why in picked.refused.items())
+        raise Refused(
+            f"will not route {len(picked.refused)} of {requested} requested id(s): {named}"
+        )
 
 
 def apply(desk: Desk, project: str, ids: Sequence[str], commit: bool = True) -> list[pathlib.Path]:
@@ -98,10 +99,9 @@ def apply(desk: Desk, project: str, ids: Sequence[str], commit: bool = True) -> 
         raise Refused(f"no route for project {project!r} in {desk.root / 'tasks.toml'}")
     if not route.takes_briefs:
         raise Refused(route.refusal())
-    refuse_unroutable(desk, ids)
-    wanted = set(ids)
-    chosen = [c for c in routable(desk) if c.id in wanted]
-    copies = copy_each(desk, route, chosen)
+    picked = select(desk, ids)
+    refuse_unroutable(picked, len(set(ids)))
+    copies = copy_each(desk, route, list(picked.chosen))
     if commit and copies.done:
         names = ", ".join(c.id for c in copies.done)
         if not delivery_for(route).at_apply(copies.written, f"route: copying {names}"):
