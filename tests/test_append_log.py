@@ -309,7 +309,7 @@ def test_filing_that_commits_nothing_is_a_runtime_error(repos, monkeypatch):
     _, main = repos
     _file_uncommitted_peer_brief(main)
     monkeypatch.setattr(append_log, "sync_commit_and_push", lambda *a, **k: True)
-    with pytest.raises(RuntimeError, match="could not commit"):
+    with pytest.raises(RuntimeError, match="git_sync could not file it"):
         append_log.append_log(PEER, "x", root=main)
 
 

@@ -108,7 +108,7 @@ def _publish_committed(root: pathlib.Path, brief_id: str) -> None:
         )
 
 
-def _commit_if_uncommitted(root: pathlib.Path, brief_id: str) -> None:
+def _file_local_brief(root: pathlib.Path, brief_id: str) -> None:
     """Pushing a path the main checkout holds uncommitted or edited would make its next pull refuse, so file it first."""
     local = _find(root, brief_id)
     if local is None:
@@ -117,14 +117,14 @@ def _commit_if_uncommitted(root: pathlib.Path, brief_id: str) -> None:
         if not _published(root, local):
             _publish_committed(root, brief_id)
         return
-    if not sync_commit_and_push(f"brief({brief_id}): file uncommitted brief", root, ids=[brief_id]):
+    if not sync_commit_and_push(f"brief({brief_id}): file local brief", root, ids=[brief_id]):
         step = "pushing" if _filed(root, local) else "committing"
         raise RuntimeError(
-            f"brief {brief_id!r} was uncommitted in {root} and {step} it was deferred; retry"
+            f"brief {brief_id!r} was uncommitted or edited in {root} and {step} it was deferred; retry"
         )
     if not _filed(root, local):
         raise RuntimeError(
-            f"brief {brief_id!r} is uncommitted in {root} and git_sync could not commit it"
+            f"brief {brief_id!r} is uncommitted or edited in {root} and git_sync could not file it"
         )
 
 
@@ -176,7 +176,7 @@ def _push_from_fresh_origin(root: pathlib.Path, brief_id: str, line: str, today:
 def append_log(brief_id: str, line: str, root: pathlib.Path, today: str | None = None) -> str:
     """Append `line` to the brief's Execution log on origin/main; return the pushed commit sha."""
     today = today or datetime.date.today().isoformat()
-    _commit_if_uncommitted(root, brief_id)
+    _file_local_brief(root, brief_id)
     try:
         with repo_lock(root, timeout=LOCK_WAIT) as acquired:
             if not acquired:
