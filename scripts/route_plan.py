@@ -10,6 +10,7 @@ to stay (`generic`, `alerted`) is left out, and so is one in flight.
 
 import dataclasses
 import pathlib
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 from _paths import TASK_DIRS, warn
@@ -30,10 +31,40 @@ def candidates(root: pathlib.Path) -> list[InboxBrief]:
 
 
 def routable(desk: Desk) -> list[InboxBrief]:
-    """A brief whose copy has not landed stays in place but is never routed twice, and one whose title the routing config leaves is never routed."""
-    flying = {r.id for r in desk.ledger.pending()}
-    routing = desk.table.routing
-    return [c for c in candidates(desk.root) if c.id not in flying and not routing.leaves(c.title)]
+    """Briefs `_why_unrouted` clears, so routing and refusing can never disagree."""
+    flying = in_flight(desk)
+    return [c for c in candidates(desk.root) if not _why_unrouted(desk, c, c.id in flying)]
+
+
+def in_flight(desk: Desk) -> set[str]:
+    return {r.id for r in desk.ledger.pending()}
+
+
+@dataclasses.dataclass(frozen=True)
+class Selection:
+    """Requested briefs that route, and every other requested id with why, from one read."""
+
+    chosen: tuple[InboxBrief, ...]
+    refused: Mapping[str, str]
+
+
+def select(desk: Desk, ids: Iterable[str]) -> Selection:
+    briefs = {c.id: c for c in candidates(desk.root)}
+    flying = in_flight(desk)
+    reasons = {i: _why_unrouted(desk, briefs.get(i), i in flying) for i in dict.fromkeys(ids)}
+    chosen = sorted((briefs[i] for i, why in reasons.items() if not why), key=lambda b: b.path)
+    return Selection(tuple(chosen), {i: why for i, why in reasons.items() if why})
+
+
+def _why_unrouted(desk: Desk, brief: InboxBrief | None, in_flight: bool) -> str:
+    """Why a brief does not route; empty when it does."""
+    if in_flight:
+        return "its copy is already in flight"
+    if brief is None:
+        return "no such brief in a folder that routes; in-progress and done never move"
+    if desk.table.routing.leaves(brief.title):
+        return "its title is left unrouted by [routing] unrouted_titles"
+    return ""
 
 
 @dataclasses.dataclass(frozen=True)
