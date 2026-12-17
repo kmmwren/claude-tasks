@@ -109,6 +109,8 @@ any PR, approval or login the item waits on:
   `--blocked-by external:<reason without commas>` with `--probe "N: <command>"` that exits 0
   once it clears (`gh pr view <n> --repo <o/r> --json state -q .state | grep -qx MERGED`), or
   `--probe "N: human"`. N is the blocker's position in the `--blocked-by` list.
+  A PR waiting to merge is refused: stack the work on that PR's branch and file it
+  in-progress, or give `--why-not-stacked "<reason>"` (kept as `why_not_stacked:` and logged).
 - **Waits on nothing:** `--no-deps`.
 
 `--status inbox` keeps the brief in inbox/ for `enrich`; without it, `--blocked-by` files to

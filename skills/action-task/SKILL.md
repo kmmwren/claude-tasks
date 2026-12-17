@@ -60,7 +60,9 @@ the contract** — that list is what "done" means.
   blocker first, or do the unblocked part. Don't start the blocked work. If work already
   under way hits a blocker, park it where it is visible:
   `transition.py move <id> blocked --blocked-by <id|external:reason>`; completing the
-  blocker with `move <blocker> done` returns it to `ready/` automatically.
+  blocker with `move <blocker> done` returns it to `ready/` automatically. An `external:`
+  blocker waiting for a PR to merge is refused unless you add `--why-not-stacked "<reason>"`;
+  stack the work on that PR's branch instead whenever you can.
 
 ### 4. Claim it and move it to in-progress
 On a shared queue, `git pull` first so you see other people's claims, then claim and move in

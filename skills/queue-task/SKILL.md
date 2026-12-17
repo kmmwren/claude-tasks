@@ -51,6 +51,8 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/add_task.py" \
   - `--blocked-by external:<reason without commas>` for a PR merge, approval or login, with
     `--probe "N: <command>"` that exits 0 once it clears, or `--probe "N: human"` plus
     `--confirmed "N: <date> <who>"`. N is the blocker's position in the `--blocked-by` list.
+    A PR waiting to merge is refused: stack the work on the PR's branch and file it in-progress,
+    or give `--why-not-stacked "<reason>"` (kept as `why_not_stacked:` and logged).
 
   `--blocked-by` files the brief to blocked/ (it returns to ready/ when the blocker clears)
   unless `--status` says otherwise, and `--ready` with `--blocked-by` is refused.

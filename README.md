@@ -164,7 +164,9 @@ A brief whose last external blocker is cleared while ids or `depends:` tags are 
 Every brief declares its dependencies when filed: `add_task.py --blocked-by <id|external:reason>`,
 or `--no-deps` for `blocked_by: []`. A brief in another queue is named `<queue>:<id>`, where
 `<queue>` is a queue's folder name (or the project folder holding a `.tasks`) among the roots
-listed in `$CLAUDE_TASKS_ROOTS`, separated like `PATH`.
+listed in `$CLAUDE_TASKS_ROOTS`, separated like `PATH`. An `external:` blocker that waits for a
+pull request to merge is refused: stack the work on that PR's branch and file it as in-progress,
+or pass `--why-not-stacked "<reason>"` (recorded as `why_not_stacked:` and in the execution log).
 
 ```
   tasks/blocked/B.md                           web/.tasks/ready/C.md

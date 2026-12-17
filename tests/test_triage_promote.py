@@ -129,6 +129,13 @@ def test_a_fill_naming_a_blocker_is_not_promoted(tmp_path):
     assert GATE.enriched(b, Fill("Ship.", ("Done.",), "Start at o/r#1.", ("external:PR",))) is None
 
 
+def test_a_fill_waiting_on_an_external_pr_merge_is_not_promoted(tmp_path):
+    """Triage never files an `external:` PR wait to blocked/, so stack_reason's gate is never hit by it."""
+    b = _brief(tmp_path, title="Fix o/r#1")
+    wait = ("external:o/r#1 to merge",)
+    assert GATE.enriched(b, Fill("Ship.", ("Done.",), "Start at o/r#1.", wait)) is None
+
+
 def test_a_complete_brief_declaring_a_blocker_stays_in_the_inbox(tmp_path):
     kw = READY | {"blocked_by": "[a-1]"}
     assert GATE.as_filed(_brief(tmp_path, context="Per o/r#2.", **kw)) is None
