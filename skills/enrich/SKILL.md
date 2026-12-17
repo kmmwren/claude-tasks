@@ -71,6 +71,9 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/add_task.py" \
   --goal "<end state>" --criteria "<checkable condition>" --context "<...>"
 ```
 
+An `external:` blocker waiting for a PR to merge is refused without `--why-not-stacked "<reason>"`;
+stack the work on that PR's branch instead when you can.
+
 `--ready` refuses a brief with no declaration and refuses one with `--blocked-by`; goal,
 criteria and context are required for both. Then run
 `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/check_deps.py" --root <queue>` and fix every finding

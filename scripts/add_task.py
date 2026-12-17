@@ -9,6 +9,8 @@ requires --goal, --criteria and --context so it never carries placeholder stubs.
 Every brief declares its dependencies: --no-deps writes `blocked_by: []`; --blocked-by ID (a brief
 id, or external:<reason> with a --probe 'N: <command>') files the brief to blocked/ until they clear.
 A ready/ or blocked/ brief is refused without one of them; an inbox/ brief may leave it to triage.
+An external: blocker that waits for a PR to merge (`#N` or `/pull/N` plus "merge") is refused without
+--why-not-stacked REASON, recorded as `why_not_stacked:`: the work can usually stack on that PR's branch.
 
 A capture whose fingerprint (normalised title plus the sources it cites) matches a brief already
 in the queue is a repeat: --on-duplicate merge (default) adds it to that brief as a log line and,
@@ -27,6 +29,11 @@ Examples:
   python scripts/add_task.py --title "Ship the importer" --goal "..." --context "..." --criteria "..." \
      --blocked-by 2026-11-04-fix-flaky-fixture --blocked-by "external:vendor PR merged" \
      --probe "2: gh pr view 12 --json merged --jq .merged | grep -q true"
+
+  # waits for an unmerged PR: stack the work on its branch instead; if it cannot be, say why
+  python scripts/add_task.py --title "Add the exporter" --goal "..." --context "..." --criteria "..." \
+     --blocked-by "external:owner/repo#12 to merge" --probe "1: gh pr view 12 --json merged --jq .merged | grep -q true" \
+     --why-not-stacked "needs the schema migration in #12, which is still being reworked"
 
   # work found mid-task: queue it with the brief it blocks, so the prioritiser can rank it
   python scripts/add_task.py --title "Fix flaky fixture" --blocks 2026-11-04-ship-the-importer
@@ -62,6 +69,7 @@ from readiness import (
     placeholder_criterion,
     placeholder_goal,
 )
+from stack_reason import LOG_PREFIX, STACK_REASON, recorded_reason, stack_problem
 from triage_brief import UNCHECKED
 
 # The CLI flag that supplies each field a ready brief needs.
@@ -135,6 +143,7 @@ class Dependencies:
     probes: list[str]
     confirmed: list[str]
     none: bool
+    why_not_stacked: str = ""
 
     @property
     def declared(self) -> bool:
@@ -146,7 +155,14 @@ class Dependencies:
         lines = [f"blocked_by: {flow_list(self.blocked_by)}"]
         lines += [f"{PROBE_KEY}: {p}" for p in self.probes]
         lines += [f"{CONFIRMED_KEY}: {c}" for c in self.confirmed]
+        if self.why_not_stacked:
+            lines.append(f"{STACK_REASON}: {self.why_not_stacked}")
         return "\n".join(lines) + "\n"
+
+    @property
+    def stack_log(self) -> str:
+        """The execution-log line recording why the work is not stacked, or nothing."""
+        return f"{LOG_PREFIX} {self.why_not_stacked}" if self.why_not_stacked else ""
 
     def problem(self, status: str) -> str | None:
         """Why filing to `status` with this declaration is refused, else None."""
@@ -164,7 +180,7 @@ class Dependencies:
         gaps = probe_gaps(self.blocked_by, {PROBE_KEY: self.probes, CONFIRMED_KEY: self.confirmed})
         if status == "blocked" and gaps:
             return f"blocker(s) {gaps} are external with no probe; add --probe 'N: <command>' (or 'N: human' with --confirmed)"
-        return None
+        return stack_problem(self.blocked_by, self.why_not_stacked)
 
     def unknown_ids(self, root: pathlib.Path) -> list[str]:
         known = {b.id for b in load_queue(root)}
@@ -187,6 +203,7 @@ def render_brief(nid: str, a: argparse.Namespace, status: str, context: str, tod
         if a.criteria
         else f"- [ ] {placeholder_criterion(a.title)}"
     )
+    stack_line = f"{today}: {a.deps.stack_log}\n" if a.deps.stack_log else ""
     return f"""---
 id: {nid}
 title: {a.title}
@@ -232,7 +249,7 @@ _none_
 ## Execution log
 
 {today}: captured by {a.provenance} via add_task.py.
-"""
+{stack_line}"""
 
 
 def where(found: Located) -> str:
@@ -311,6 +328,14 @@ def main(argv: list[str] | None = None) -> None:
         help="`N: <YYYY-MM-DD> <who>` confirming a `human` probe for blocker N",
     )
     ap.add_argument(
+        "--why-not-stacked",
+        default="",
+        type=scalar,
+        metavar="REASON",
+        help="needed for an external: blocker that waits for a PR to merge: why the work cannot be "
+        "stacked on that PR's branch (recorded as why_not_stacked:)",
+    )
+    ap.add_argument(
         "--no-deps", action="store_true", help="declare that the brief depends on nothing"
     )
     ap.add_argument("--source", default="claude", choices=SOURCES)
@@ -362,6 +387,7 @@ def main(argv: list[str] | None = None) -> None:
         [scalar(p) for p in a.probe],
         [scalar(c) for c in a.confirmed],
         a.no_deps,
+        recorded_reason(a.why_not_stacked),
     )
     status = filing_status(a)
     refused = a.deps.problem(status)

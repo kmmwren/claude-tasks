@@ -37,6 +37,9 @@ Usage:
   # declare what a ready, in-progress or parked brief waits on, in place (declaration.py)
   python scripts/transition.py declare <brief-id> --no-deps
   python scripts/transition.py declare <brief-id> --blocked-by other-brief,external:vendor-reply
+  # an external: blocker that waits for a PR to merge needs the reason the work cannot stack on its branch
+  python scripts/transition.py declare <brief-id> --blocked-by "external:owner/repo#12 to merge" \
+      --why-not-stacked "needs the migration in #12"
 """
 
 import argparse
@@ -101,6 +104,7 @@ from git_sync import sync_commit
 from picks import note_choice
 from pr_wait import PrWait, is_pr_wait
 from readiness import brief_missing_fields
+from stack_reason import LOG_PREFIX, STACK_REASON, recorded_reason, stack_problem
 from supersession import SUPERSEDED_NOTE, Successors
 from vendor_evidence import closing_problems
 
@@ -562,6 +566,7 @@ def move_brief(
     wont_do: str | None = None,
     reason: str | None = None,
     revisit: str | None = None,
+    why_not_stacked: str | None = None,
 ) -> pathlib.Path:
     """Move a brief to `new_status`, updating its frontmatter and log, atomically under repo_lock.
 
@@ -586,7 +591,9 @@ def move_brief(
     criterion, all ticked. A brief whose criteria rest on vendor data also needs real-tenant counts and no
     warn-severity "error test" (VendorEvidenceError), unless the close claims no completion (won't-do, superseded, duplicate). The basis lands in `closed_reason:`; won't-do is exclusive with the other two
     so it can never be counted as completed. Moving to parked needs `reason` and an ISO `revisit` date,
-    written as `parked_reason:` and `revisit:` and into the log line. Callers commit separately via
+    written as `parked_reason:` and `revisit:` and into the log line. An `external:` blocker that waits
+    for a pull request to merge is refused without `why_not_stacked` (why the work cannot stack on that
+    PR's branch), which is written as `why_not_stacked:` and into the log line. Callers commit separately via
     sync_commit. `fields` sets extra frontmatter keys, after those. Returns the new path.
     """
     if new_status not in VALID_STATUSES:
@@ -616,6 +623,9 @@ def move_brief(
         raise ValueError("moving to blocked needs --blocked-by (brief ids or external:<reason>)")
     blocked_by = (blocked_by or []) if new_status == "blocked" else []
     _check_blockers(brief_id, blocked_by, root)
+    if problem := stack_problem(blocked_by, why_not_stacked):
+        raise ValueError(problem)
+    stacking = {STACK_REASON: recorded_reason(why_not_stacked)} if why_not_stacked else {}
     path = find_brief(brief_id, root)
     if path is None:
         raise ValueError(f"no brief with id {brief_id!r}")
@@ -634,6 +644,8 @@ def move_brief(
     message = log or default or DEFAULT_LOG.get(new_status, "moved")
     if parking:
         message = f"{message}: {parking[PARKED_REASON]} (revisit {revisit})"
+    if stacking:
+        message = f"{message}; {LOG_PREFIX} {stacking[STACK_REASON]}"
     with repo_lock(root) as acquired:
         if not acquired:
             raise RuntimeError(f"timed out waiting for the queue lock; {brief_id!r} was NOT moved")
@@ -670,8 +682,8 @@ def move_brief(
         )
         if new_status == "blocked":
             _require_probes(brief_id, text, blocked_by)
-        text = _without_keys(text, (*LEAVING_DONE, *LEAVING_PARKED))
-        text = _set_fields(text, {**closing, **parking, **(fields or {})})
+        text = _without_keys(text, (*LEAVING_DONE, *LEAVING_PARKED, STACK_REASON))
+        text = _set_fields(text, {**closing, **parking, **stacking, **(fields or {})})
         text = _append_log(text, today, message)
         new_path = root / new_status / path.name
         atomic_write(new_path, text)
@@ -730,6 +742,13 @@ def main(argv: list[str] | None = None) -> None:
         help="declare that a brief promoted out of inbox/ or parked/ depends on nothing",
     )
     m.add_argument(
+        "--why-not-stacked",
+        default=None,
+        metavar="REASON",
+        help="needed for an external: blocker that waits for a PR to merge: why the work cannot be "
+        "stacked on that PR's branch (recorded as why_not_stacked:)",
+    )
+    m.add_argument(
         "--settle-with",
         default=None,
         metavar="EVIDENCE",
@@ -765,6 +784,13 @@ def main(argv: list[str] | None = None) -> None:
         help="comma-separated brief ids, <queue>:<id>, external:<reason> or date:YYYY-MM-DD",
     )
     what.add_argument("--no-deps", action="store_true", help="the brief depends on nothing")
+    d.add_argument(
+        "--why-not-stacked",
+        default=None,
+        metavar="REASON",
+        help="needed for an external: blocker that waits for a PR to merge: why the work cannot be "
+        "stacked on that PR's branch (recorded as why_not_stacked:)",
+    )
     d.add_argument("--root", default=None)
     d.add_argument("--log", default=None, help="execution-log line")
     d.add_argument("--today", default=None, help="override date (testing)")
@@ -827,6 +853,7 @@ def main(argv: list[str] | None = None) -> None:
             wont_do=a.wont_do,
             reason=a.reason,
             revisit=a.revisit,
+            why_not_stacked=a.why_not_stacked,
         )
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
