@@ -11,6 +11,7 @@ import project_view as pv
 import pytest
 import queue_snapshot as qs
 import rollup_model as rm
+from work_kind import WorkKind
 
 from tests.remote_queue import PUSHED_AT, publish, snapshot
 
@@ -862,3 +863,22 @@ def test_the_rollout_history_is_read_once_per_queue(
     monkeypatch.setattr(rm.facts, "load_rollouts", lambda q: calls.append(q) or real(q))
     rollout_project(tmp_path, ROLLOUT_FILES)
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("text", "kind"),
+    [
+        ("feature", WorkKind.FEATURE),
+        (" old-setup ", WorkKind.OLD_SETUP),
+        ("", WorkKind.UNCLASSIFIED),
+        ("featrue", WorkKind.UNCLASSIFIED),
+    ],
+)
+def test_a_work_kind_is_read_from_frontmatter_and_a_missing_or_mistyped_one_is_unclassified(
+    text: str, kind: WorkKind
+) -> None:
+    assert WorkKind.of(text) is kind
+
+
+def test_only_feature_and_fix_are_product_code() -> None:
+    assert [k for k in WorkKind if k.is_product_code] == [WorkKind.FEATURE, WorkKind.FIX]

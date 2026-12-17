@@ -25,11 +25,13 @@ from _dates import parse_date
 from queue_snapshot import QueueSnapshot
 from requirements_register import parse_register, register_path
 from rollup_model import plural
+from work_kind import WorkKind
 
 SCHEMA = "claude-tasks.rollup/v1"
 DUE_SOON_DAYS = 14
 BUG = "bug"
 BACKLOG_STATES = ("queued", "parked")
+OPEN_STATES = ("queued", "active")
 NO_MILESTONE = "No milestone"
 NO_INITIATIVE = "No initiative"
 NO_RELEASE = f"No release named, last {rm.SHIPPED_DAYS} days"
@@ -120,6 +122,47 @@ class BacklogGroup:
     briefs: tuple[rm.BriefSummary, ...]
 
 
+@dataclasses.dataclass(frozen=True)
+class WorkKindCount:
+    kind: WorkKind
+    open: int
+    parked: int
+
+    def line(self) -> str:
+        return f"{self.kind.value}: {self.open} open, {self.parked} parked"
+
+
+@dataclasses.dataclass(frozen=True)
+class WorkKindBreakdown:
+    """Briefs counted by what their work is; `capabilities` are the distinct features still to build or fix."""
+
+    counts: tuple[WorkKindCount, ...]
+    capabilities: int
+
+    @classmethod
+    def of(cls, briefs: Iterable[rm.BriefSummary]) -> "WorkKindBreakdown":
+        listed = tuple(briefs)
+        open_ = [b for b in listed if b.state in OPEN_STATES]
+        open_kinds = Counter(b.work_kind for b in open_)
+        parked_kinds = Counter(b.work_kind for b in listed if b.state == "parked")
+        counts = tuple(
+            WorkKindCount(kind, open_kinds[kind], parked_kinds[kind])
+            for kind in WorkKind
+            if open_kinds[kind] or parked_kinds[kind]
+        )
+        capabilities = {b.capability for b in open_ if b.work_kind.is_product_code and b.capability}
+        return cls(counts, len(capabilities))
+
+    @property
+    def tracked(self) -> bool:
+        """False for a queue that never sets `work-kind:`, which would only show one unclassified row."""
+        return any(c.kind is not WorkKind.UNCLASSIFIED for c in self.counts)
+
+    @property
+    def product_code_open(self) -> int:
+        return sum(c.open for c in self.counts if c.kind.is_product_code)
+
+
 def _ready(read: rm.QueueRead) -> tuple[RankedBrief, ...]:
     today, waiting = read.today, read.blockers
     ranked = prioritise.rank(read.queue, today=today, config=read.settings)
@@ -172,6 +215,7 @@ class QueueBoard:
     ready: tuple[RankedBrief, ...]
     gaps: tuple[Gap, ...]
     backlog: tuple[BacklogGroup, ...]
+    work_kinds: WorkKindBreakdown
 
     @classmethod
     def read(cls, read: rm.QueueRead, project: rm.Project) -> "QueueBoard":
@@ -180,6 +224,7 @@ class QueueBoard:
             _ready(read),
             _gaps(read.queue, read.briefs),
             _backlog(project, read.briefs, read.blockers),
+            WorkKindBreakdown.of(read.summaries(read.captured)),
         )
 
     @property
@@ -942,6 +987,13 @@ def brief_table(b: rm.BriefSummary) -> dict[str, Any]:
     }
 
 
+def work_kinds_table(w: WorkKindBreakdown) -> dict[str, Any]:
+    return {
+        "counts": [{"kind": c.kind.value, "open": c.open, "parked": c.parked} for c in w.counts],
+        "capabilities": w.capabilities,
+    }
+
+
 def ranked_table(b: RankedBrief, as_at: rm.AsAt) -> dict[str, Any]:
     return {
         "rank": b.rank,
@@ -1223,10 +1275,28 @@ def backlog_section(e: Entry) -> Section:
     return Section("Backlog", groups or (paragraph(NO_BACKLOG),))
 
 
+def work_kind_section(e: Entry) -> tuple[Section, ...]:
+    """How much of the open work is product code; absent for a queue that sets no `work-kind:`."""
+    w = e.board.work_kinds
+    if not w.tracked:
+        return ()
+    left = f"Product code left: {plural(w.product_code_open, 'open feature and fix brief')}"
+    summary = paragraph(f"{left}, {w.capabilities} distinct capabilities.")
+    return (
+        Section("Work kinds", (Bullets(tuple(Item(row(c.line())) for c in w.counts)), summary)),
+    )
+
+
 def detail_blocks(e: Entry) -> tuple[Block, ...]:
     """Layer 3; a subsection whose gap the tile or table already states is left out."""
     p = e.project
-    return (*health_detail(p.tile), *stage_sections(p), *shipped_sections(p), backlog_section(e))
+    return (
+        *health_detail(p.tile),
+        *stage_sections(p),
+        *shipped_sections(p),
+        backlog_section(e),
+        *work_kind_section(e),
+    )
 
 
 def per_project(heading: str, entries: Iterable[Entry], make: Callable[[Entry], Block]) -> Section:
@@ -1265,6 +1335,7 @@ class ProjectView(View):
                 }
                 for g in b.backlog
             ],
+            "work_kinds": work_kinds_table(b.work_kinds),
         }
 
     def sections(self, report: Report) -> tuple[Block, ...]:

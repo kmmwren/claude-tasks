@@ -147,6 +147,15 @@
 - B10 title (b10) due 2027-01-15 `waiting` on b5
 - B9 title (b9)
 
+#### Work kinds
+
+- feature: 3 open, 1 parked
+- fix: 1 open, 0 parked
+- prove: 1 open, 0 parked
+- unclassified: 1 open, 0 parked
+
+Product code left: 4 open feature and fix briefs, 3 distinct capabilities.
+
 </details>
 
 ### Gamma

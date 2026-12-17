@@ -350,3 +350,29 @@ def test_milestone_with_no_briefs_shows_zero_percent(tmp_path):
 
     root = make_queue(tmp_path, {}, milestones=MILESTONES)
     assert "width:0%" in build_board.milestone_strip(root)
+
+
+def test_each_card_names_its_work_kind_and_the_strip_counts_open_briefs_per_kind(tmp_path):
+    root = init_queue.init_queue(tmp_path / "q", name="demo")
+    for name, folder, kind in [
+        ("a", "ready", "feature"),
+        ("b", "ready", "feature"),
+        ("c", "inbox", "fix"),
+        ("d", "parked", "feature"),
+        ("e", "ready", ""),
+    ]:
+        text = _brief(name).replace("status: ready\n", f"status: {folder}\nwork-kind: {kind}\n")
+        _write(root, folder, f"{name}.md", text)
+    build_board.build(root, "demo")
+    page = (root / "view" / "board.html").read_text()
+    assert '<span class="chip kind">feature</span>' in page
+    assert '<span class="chip kind">feature <b>2</b></span>' in page
+    assert '<span class="chip kind">fix <b>1</b></span>' in page
+    assert '<span class="chip kind">unclassified <b>1</b></span>' in page
+
+
+def test_a_queue_that_sets_no_work_kind_has_no_work_kind_strip(tmp_path):
+    root = init_queue.init_queue(tmp_path / "q", name="demo")
+    _write(root, "ready", "a.md", _brief("a"))
+    build_board.build(root, "demo")
+    assert build_board.work_kind_strip(build_board.load_briefs(root)) == ""

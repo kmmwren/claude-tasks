@@ -401,7 +401,32 @@
             }
           ]
         }
-      ]
+      ],
+      "work_kinds": {
+        "counts": [
+          {
+            "kind": "feature",
+            "open": 3,
+            "parked": 1
+          },
+          {
+            "kind": "fix",
+            "open": 1,
+            "parked": 0
+          },
+          {
+            "kind": "prove",
+            "open": 1,
+            "parked": 0
+          },
+          {
+            "kind": "unclassified",
+            "open": 1,
+            "parked": 0
+          }
+        ],
+        "capabilities": 3
+      }
     },
     {
       "source": "beta-source",
@@ -488,7 +513,11 @@
         }
       ],
       "shipped_by_release": [],
-      "backlog": []
+      "backlog": [],
+      "work_kinds": {
+        "counts": [],
+        "capabilities": 0
+      }
     },
     {
       "source": "beta-source",
@@ -589,7 +618,17 @@
             }
           ]
         }
-      ]
+      ],
+      "work_kinds": {
+        "counts": [
+          {
+            "kind": "unclassified",
+            "open": 1,
+            "parked": 0
+          }
+        ],
+        "capabilities": 0
+      }
     }
   ],
   "skipped": [

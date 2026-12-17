@@ -13,6 +13,7 @@ from collections import Counter
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+import build_board
 import facts
 import project_view as pv
 from _dates import parse_date
@@ -22,6 +23,7 @@ from deps import done_ids, load_queue, unmet
 from milestones import Milestone
 from prioritise import EFFORT_DAYS
 from queue_snapshot import QueueSnapshot
+from work_kind import WorkKind
 
 SHIPPED_DAYS = 14
 WORD = {**pv.LABEL, "": "Not set by owner"}
@@ -86,6 +88,8 @@ class BriefSummary:
     kind: str
     blockers: tuple[str, ...]
     as_at: AsAt
+    work_kind: WorkKind = WorkKind.UNCLASSIFIED
+    capability: str = ""
 
     @classmethod
     def of(cls, b: dict[str, Any], blockers: tuple[str, ...], as_at: AsAt) -> "BriefSummary":
@@ -100,6 +104,8 @@ class BriefSummary:
             b["type"],
             blockers,
             as_at,
+            WorkKind.of(b["work_kind"]),
+            b["capability"],
         )
 
     @property
@@ -364,6 +370,7 @@ class QueueRead:
     settings: dict[str, Any]  # tasks.toml
     cfg: dict[str, Any]  # project.toml
     briefs: list[dict[str, Any]]
+    captured: list[dict[str, Any]]  # every brief, including raw inbox captures no project owns yet
     blockers: dict[str, tuple[str, ...]]
     recorded: Mapping[str, facts.BriefFacts]
     schedules: Mapping[str, facts.Schedule]
@@ -376,6 +383,7 @@ class QueueRead:
         queue = snapshot.root
         settings = load_config_or_defaults(queue, "rollup", f"{label}/tasks.toml")
         cfg = pv.read_project(queue)
+        captured = build_board.load_briefs(queue)
         return cls(
             label,
             queue,
@@ -383,7 +391,8 @@ class QueueRead:
             now.astimezone(_zone(settings, label)),
             settings,
             cfg,
-            pv.project_briefs(queue),
+            pv.reported(captured),
+            captured,
             open_blockers(queue),
             facts.load_facts(queue),
             facts.load_schedules(queue),
@@ -395,6 +404,9 @@ class QueueRead:
     @property
     def today(self) -> dt.date:
         return self.now.date()
+
+    def summaries(self, briefs: Iterable[dict[str, Any]]) -> tuple[BriefSummary, ...]:
+        return tuple(BriefSummary.of(b, self.blockers.get(b["id"], ()), self.as_at) for b in briefs)
 
     def facts_of(self, brief: str) -> facts.BriefFacts:
         return self.recorded.get(brief, facts.BriefFacts(brief))
@@ -495,9 +507,7 @@ def project_of(read: QueueRead) -> Project:
     rows = pv.milestone_rows(
         pv.listed_milestones(read.queue, read.cfg.get("milestones", [])), read.briefs, read.today
     )
-    summaries = [
-        BriefSummary.of(b, read.blockers.get(b["id"], ()), read.as_at) for b in read.briefs
-    ]
+    summaries = read.summaries(read.briefs)
     by_id = {b.id: b for b in summaries}
     signals = pv.Signals(now=read.now)
     floor = pv.computed_floor(rows, read.briefs, signals, read.ci)

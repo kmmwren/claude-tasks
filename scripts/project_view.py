@@ -122,10 +122,13 @@ def _check_health(health: Any) -> None:
     require_text(health.get("reason"), "[health] reason", hint=": one line saying why")
 
 
-def project_briefs(queue: pathlib.Path) -> list[dict[str, Any]]:
+def reported(raw: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     """Briefs a project reports on: everything past inbox, plus inbox items already tied to it."""
-    raw = build_board.load_briefs(queue)
     return [b for b in raw if b["dir"] != "inbox" or b["requirements"] or b["domain"]]
+
+
+def project_briefs(queue: pathlib.Path) -> list[dict[str, Any]]:
+    return reported(build_board.load_briefs(queue))
 
 
 def declared_milestones(queue: pathlib.Path, cfg: dict[str, Any]) -> list[dict[str, Any]]:
