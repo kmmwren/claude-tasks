@@ -229,6 +229,20 @@ def test_brief_uncommitted_in_main_checkout_is_logged_and_leaves_sync_working(re
     assert (main / "inbox" / f"{PEER}.md").read_text().endswith("2026-11-10: no action needed\n")
 
 
+def test_a_locally_edited_brief_is_filed_with_its_edits_before_logging(repos):
+    origin, main = repos
+    brief = main / "ready" / f"{ID}.md"
+    brief.write_text(
+        brief.read_text().replace("## Execution log", "## Round two\n\n## Execution log")
+    )
+    sha = append_log.append_log(ID, "logged", root=main, today="2026-12-17")
+    published = git(origin, "show", f"{sha}:ready/{ID}.md")
+    assert "## Round two" in published
+    assert published.endswith("2026-12-17: logged\n")
+    git(main, "pull", "-q", "--rebase", "origin", "main")
+    assert git(main, "status", "--porcelain", "--", f"ready/{ID}.md") == ""
+
+
 def test_deferred_filing_of_uncommitted_brief_is_a_runtime_error(repos, monkeypatch):
     _, main = repos
     _file_uncommitted_peer_brief(main)
